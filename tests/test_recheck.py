@@ -748,6 +748,99 @@ def test_changed_paths_scope(tmp_path):
     assert len(problems) == 1 and "UTF-8" in problems[0]
 
 
+@pytest.mark.parametrize(
+    "folder, name",
+    [
+        ("03_TAX_YEARS/TY_2024/WORKING", "CALCULATIONS.md"),
+        ("03_TAX_YEARS/TY_2024/WORKING", "FILING_CHECKLIST.md"),
+        ("03_TAX_YEARS/TY_2022/WORKING", "AMENDMENT_WINDOW.md"),
+        ("00_CONTROL", "FACT_REGISTER.md"),
+        ("00_CONTROL", "SOURCE_LEDGER.md"),
+    ],
+)
+def test_file_name_casing_variants_block(tmp_path, folder, name):
+    from taxcalc_recheck import check_workspace
+
+    stem = name[: -len(".md")]
+    for variant in (name.lower(), stem.title() + ".md", stem + ".MD", stem.lower() + ".Md"):
+        path = folder + "/" + variant
+        for text in ("plain\n", None):
+            assert check_workspace(tmp_path, {path: text}, {path}) == [
+                "%s:0: file name must be spelled exactly %s; write %s/%s instead" % (path, name, folder, name)
+            ], (path, text)
+
+
+def test_sheet_casing_variant_cannot_edit_or_delete_rows(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row())}
+    lower = "03_TAX_YEARS/TY_2024/WORKING/calculations.md"
+    problems = _check(tmp_path, disk, {lower: _calc_sheet(_clc_row(total="1500"))})
+    assert problems == ["%s:0: file name must be spelled exactly CALCULATIONS.md; write %s instead" % (lower, SHEET_2024)]
+    mixed = "03_TAX_YEARS/TY_2024/WORKING/Calculations.MD"
+    assert len(_check(tmp_path, disk, {mixed: _calc_sheet()})) == 1
+    assert len(_check(tmp_path, disk, {mixed: None})) == 1
+
+
+def test_readiness_scan_flags_casing_variant_on_disk(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT, "00_CONTROL/fact_register.md": "x\n"}
+    problems = _check(tmp_path, disk, {CHECKLIST: READY_CHECKLIST})
+    assert problems == [
+        "00_CONTROL/fact_register.md:0: file name must be spelled exactly FACT_REGISTER.md; "
+        "write 00_CONTROL/FACT_REGISTER.md instead"
+    ]
+
+
+@pytest.mark.parametrize("bad_date", ["2024-13-45", "2024-02-30"])
+def test_impossible_date_is_a_problem(tmp_path, bad_date):
+    problems = _check(tmp_path, {}, {"00_CONTROL/NOTES.md": "filed %s [S: %s]\n" % (bad_date, F1040)})
+    assert problems == ["00_CONTROL/NOTES.md:1: %s is not a real date; write a real calendar date" % bad_date]
+
+
+def _deny_reads(monkeypatch, name):
+    from pathlib import Path
+
+    real = Path.read_bytes
+
+    def read_bytes(self):
+        if self.name == name:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+
+def test_unreadable_changed_file_is_a_problem(tmp_path, monkeypatch):
+    from taxcalc_recheck import check_workspace
+
+    (tmp_path / "00_CONTROL").mkdir()
+    (tmp_path / "00_CONTROL" / "NOTES.md").write_text("x\n", encoding="utf-8")
+    _deny_reads(monkeypatch, "NOTES.md")
+    assert check_workspace(tmp_path, {}, {"00_CONTROL/NOTES.md"}) == [
+        "00_CONTROL/NOTES.md:0: file cannot be read (PermissionError); write it as UTF-8 text, or ask the user"
+    ]
+
+
+def test_unreadable_cited_file_is_a_problem(tmp_path, monkeypatch):
+    _write(tmp_path, BASE)
+    _deny_reads(monkeypatch, "1040.md")
+    from taxcalc_recheck import check_workspace
+
+    overlay = {"00_CONTROL/NOTES.md": "income $50,000 [S: %s]\n" % F1040}
+    problems = check_workspace(tmp_path, overlay, set(overlay))
+    assert len(problems) == 1 and "cannot be read (PermissionError)" in problems[0]
+
+
+def test_unexpected_error_stays_inside_result(tmp_path, monkeypatch):
+    from taxcalc_recheck import check_workspace
+
+    def boom(text):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(taxcalc_recheck, "scan_values", boom)
+    assert check_workspace(tmp_path, {"00_CONTROL/x.md": "x\n"}, {"00_CONTROL/x.md"}) == [
+        "00_CONTROL/x.md:0: internal recheck error (RuntimeError); ask the user"
+    ]
+
+
 def test_scan_error_becomes_problem(tmp_path):
     from taxcalc_recheck import check_workspace
 

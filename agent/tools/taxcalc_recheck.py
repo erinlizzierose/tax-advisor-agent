@@ -410,28 +410,66 @@ def is_agent_writable(path: str) -> bool:
     return parts is not None and _writable_parts(parts)
 
 
-def _casing_variant(path: str) -> bool:
+_CANON_DIRS = {name.lower(): name for name in _OPEN_DIRS + (_SEED[0], "03_TAX_YEARS", "WORKING")}
+_CANON_FILES = {
+    name.lower(): name
+    for name in (
+        "CURRENT_STATE.md",
+        "STRATEGY_SEED.md",
+        "CALCULATIONS.md",
+        "FILING_CHECKLIST.md",
+        "AMENDMENT_WINDOW.md",
+        "FACT_REGISTER.md",
+        "SOURCE_LEDGER.md",
+    )
+}
+
+
+def _canonical_path(path: str) -> Optional[str]:
+    """The path with the layout's folder and rule-bearing file names spelled exactly, if that is writable."""
     parts = _plain_parts(path)
     if parts is None:
-        return False
-    canon = {name.lower(): name for name in _OPEN_DIRS + _SEED + ("CURRENT_STATE.md", "03_TAX_YEARS", "WORKING")}
-    fixed = [canon.get(part.lower(), part) for part in parts]
+        return None
+    fixed = [_CANON_DIRS.get(part.lower(), part) for part in parts[:-1]]
+    fixed.append(_CANON_FILES.get(parts[-1].lower(), parts[-1]))
     if len(fixed) > 1 and fixed[0] == "03_TAX_YEARS" and fixed[1].lower().startswith("ty_"):
         fixed[1] = "TY_" + fixed[1][3:]
-    return fixed != parts and _writable_parts(fixed)
+    return "/".join(fixed) if _writable_parts(fixed) else None
+
+
+def _casing_problem(problems: "_Problems", path: str) -> bool:
+    """Report a path that is a casing variant of a writable layout path; True when reported."""
+    canon = _canonical_path(path)
+    if canon is None or canon == path:
+        return False
+    name, canon_name = path.split("/")[-1], canon.split("/")[-1]
+    if name != canon_name:
+        problems.add(path, 0, "file name must be spelled exactly %s" % canon_name, "write %s instead" % canon)
+    else:
+        problems.add(path, 0, "folder-name casing differs from the workspace layout", "write %s instead" % canon)
+    return True
 
 
 def sheet_path(year: str) -> str:
     return "03_TAX_YEARS/TY_%s/WORKING/CALCULATIONS.md" % year
 
 
+def _real_date(text: str) -> bool:
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
 class _Unreadable(Exception):
-    pass
+    """A file that exists but cannot be read as UTF-8 text; str() is the reason."""
 
 
 class _Problems:
     def __init__(self) -> None:
         self.items: Set[Tuple[str, int, str]] = set()
+        self.current = "-"
 
     def add(self, path: str, line: int, what: str, fix: str) -> None:
         self.items.add((path, line, "%s; %s" % (what, fix)))
@@ -467,8 +505,10 @@ class _Workspace:
             if not path.is_file():
                 return None
             return path.read_bytes().decode("utf-8")
-        except (OSError, UnicodeDecodeError):
-            raise _Unreadable(rel) from None
+        except UnicodeDecodeError:
+            raise _Unreadable("is not valid UTF-8 text") from None
+        except OSError as exc:
+            raise _Unreadable("cannot be read (%s)" % type(exc).__name__) from None
 
     def text(self, rel: str) -> Optional[str]:
         if rel in self.files:
@@ -478,15 +518,18 @@ class _Workspace:
     def exists(self, rel: str) -> bool:
         if rel in self.files:
             return self.files[rel] is not None
-        return (self.root / rel).is_file()
+        try:
+            return (self.root / rel).is_file()
+        except OSError as exc:
+            raise _Unreadable("cannot be read (%s)" % type(exc).__name__) from None
 
     def sheet(self, year: str) -> Tuple[Optional[List[CalcRow]], Optional[str]]:
         if year not in self._sheets:
             path = sheet_path(year)
             try:
                 text = self.text(path)
-            except _Unreadable:
-                text, error = None, "%s is not UTF-8 text" % path
+            except _Unreadable as exc:
+                text, error = None, "%s %s" % (path, exc)
             else:
                 error = None if text is not None else "%s does not exist" % path
             rows = None
@@ -507,20 +550,32 @@ class _Workspace:
                 return row, None
         return None, "%s is not in %s" % (ref, sheet_path(ref[2:6]))
 
-    def all_writable(self) -> List[str]:
+    def _relative(self, path: str) -> str:
+        return os.path.relpath(path, str(self.root)).replace(os.sep, "/")
+
+    def all_writable(self, problems: "_Problems") -> List[str]:
+        """Every agent-writable file (and casing variant of one), as overlaid; unreadable folders are problems."""
+
+        def unreadable(exc: OSError) -> None:
+            where = self._relative(exc.filename) if exc.filename else "-"
+            problems.add(where, 0, "folder cannot be read (%s)" % type(exc).__name__, "ask the user")
+
+        def wanted(rel: str) -> bool:
+            return is_agent_writable(rel) or _canonical_path(rel) is not None
+
         found = set()
-        for dirpath, dirnames, filenames in os.walk(str(self.root)):
+        for dirpath, dirnames, filenames in os.walk(str(self.root), onerror=unreadable):
             dirnames[:] = [d for d in dirnames if not d.startswith(".")]
             for name in filenames:
                 if name.startswith("."):
                     continue
-                rel = os.path.relpath(os.path.join(dirpath, name), str(self.root)).replace(os.sep, "/")
-                if is_agent_writable(rel):
+                rel = self._relative(os.path.join(dirpath, name))
+                if wanted(rel):
                     found.add(rel)
         for rel, text in self.files.items():
             if text is None:
                 found.discard(rel)
-            elif is_agent_writable(rel):
+            elif wanted(rel):
                 found.add(rel)
         return sorted(found)
 
@@ -570,6 +625,8 @@ def _found_in(text: str, key: _Key) -> bool:
                 return True
         return False
     iso = str(key[1])
+    if not _real_date(iso):
+        return False
     if re.search(r"(?<![0-9])%s(?![0-9])" % re.escape(iso), text):
         return True
     day = date.fromisoformat(iso)
@@ -593,15 +650,15 @@ def _check_citation(ws: _Workspace, problems: _Problems, path: str, line: int, l
     if bad:
         problems.add(path, line, "%s cites %s, which %s" % (label, ref, bad), "cite a file inside the workspace by its relative path")
         return
-    if not ws.exists(ref):
-        problems.add(path, line, "%s cites %s, which does not exist" % (label, ref), "cite an existing file")
-        return
-    if not ref.lower().endswith(_TEXT_SUFFIXES):
-        return
     try:
+        if not ws.exists(ref):
+            problems.add(path, line, "%s cites %s, which does not exist" % (label, ref), "cite an existing file")
+            return
+        if not ref.lower().endswith(_TEXT_SUFFIXES):
+            return
         text = ws.text(ref) or ""
-    except _Unreadable:
-        problems.add(path, line, "%s cites %s, which is not UTF-8 text" % (label, ref), "cite a readable text file")
+    except _Unreadable as exc:
+        problems.add(path, line, "%s cites %s, which %s" % (label, ref, exc), "cite a readable text file, or ask the user")
         return
     if not _found_in(text, key):
         problems.add(path, line, "%s not found in %s" % (label, ref), "cite the file that shows it, or correct the value")
@@ -638,6 +695,9 @@ def _check_value(ws: _Workspace, problems: _Problems, path: str, value: Value) -
                 "%s has no calculation tag or source citation" % value.raw,
                 "compute it with the calculator and tag it, or cite its source",
             )
+        return
+    if value.date is not None and not _real_date(value.date):
+        problems.add(path, value.line, "%s is not a real date" % value.raw, "write a real calendar date")
         return
     key = _value_key(value)
     if trace.kind == "user":
@@ -952,10 +1012,12 @@ def _check_file(ws: _Workspace, problems: _Problems, path: str) -> None:
     if bad:
         problems.add(path, 0, "path %s" % bad, "write only workspace-relative paths inside the workspace")
         return
+    if _casing_problem(problems, path):
+        return
     try:
         text = ws.text(path)
-    except _Unreadable:
-        problems.add(path, 0, "file is not valid UTF-8 text", "write it as UTF-8")
+    except _Unreadable as exc:
+        problems.add(path, 0, "file %s" % exc, "write it as UTF-8 text, or ask the user")
         return
     sheet = _SHEET_PATH_RE.fullmatch(path)
     if text is None:
@@ -1003,9 +1065,11 @@ def _cited_values(ws: _Workspace, paths: List[str], year: str) -> Dict[Tuple[_Ke
 
 
 def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, text: str) -> None:
-    paths = ws.all_writable()
+    paths = ws.all_writable(problems)
     for other in paths:
+        problems.current = other
         _check_file(ws, problems, other)
+    problems.current = path
     lines = _split_lines(text)
     heading = next((i for i, line in enumerate(lines) if line.strip() == INPUTS_HEADING), None)
     if heading is None:
@@ -1043,24 +1107,27 @@ def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, 
 
 def check_workspace(root: Path, files: Dict[str, Optional[str]], changed: Set[str]) -> List[str]:
     """Problems with the workspace as it would be after the change, one line each; [] when clean."""
-    ws = _Workspace(root, files)
     problems = _Problems()
-    for path in sorted(changed):
-        bad = ws.path_problem(path)
-        if bad:
-            problems.add(path, 0, "path %s" % bad, "write only workspace-relative paths inside the workspace")
-        elif is_agent_writable(path):
-            _check_file(ws, problems, path)
-        elif _casing_variant(path):
-            problems.add(path, 0, "folder-name casing differs from the workspace layout", "use the exact folder names")
-    for path in sorted(changed):
-        checklist = _CHECKLIST_RE.fullmatch(path)
-        if checklist is None or ws.path_problem(path):
-            continue
-        try:
-            text = ws.text(path)
-        except _Unreadable:
-            continue  # reported above
-        if text is not None and any(line.strip() == READY_LINE for line in _split_lines(text)):
-            _check_readiness(ws, problems, path, checklist.group(1), text)
+    try:
+        ws = _Workspace(root, files)
+        for path in sorted(changed):
+            problems.current = path
+            bad = ws.path_problem(path)
+            if bad:
+                problems.add(path, 0, "path %s" % bad, "write only workspace-relative paths inside the workspace")
+            elif is_agent_writable(path) or _canonical_path(path) is not None:
+                _check_file(ws, problems, path)
+        for path in sorted(changed):
+            problems.current = path
+            checklist = _CHECKLIST_RE.fullmatch(path)
+            if checklist is None or ws.path_problem(path):
+                continue
+            try:
+                text = ws.text(path)
+            except _Unreadable:
+                continue  # reported above
+            if text is not None and any(line.strip() == READY_LINE for line in _split_lines(text)):
+                _check_readiness(ws, problems, path, checklist.group(1), text)
+    except Exception as exc:  # fail closed: an unexpected error is a problem, never an escape
+        problems.add(problems.current, 0, "internal recheck error (%s)" % type(exc).__name__, "ask the user")
     return problems.lines()
