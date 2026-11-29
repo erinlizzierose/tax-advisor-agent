@@ -327,4 +327,429 @@ def test_module_is_stdlib_only():
             imported.update(a.name.split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom):
             imported.add((node.module or "").split(".")[0])
-    assert imported <= {"__future__", "dataclasses", "datetime", "decimal", "json", "re", "typing", "taxcalc_math"}
+    assert imported <= {
+        "__future__",
+        "dataclasses",
+        "datetime",
+        "decimal",
+        "json",
+        "os",
+        "pathlib",
+        "re",
+        "typing",
+        "taxcalc_math",
+    }
+
+
+# --- check_workspace -------------------------------------------------------
+
+SHEET_2024 = "03_TAX_YEARS/TY_2024/WORKING/CALCULATIONS.md"
+LEDGER = "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md"
+B_SRC = "03_TAX_YEARS/TY_2024/1099s/B.md"
+F1040 = "03_TAX_YEARS/TY_2024/Filing/1040.md"
+LIMIT_SRC = "02_RESEARCH/CAPITAL_LOSS_LIMIT.md"
+CHECKLIST = "03_TAX_YEARS/TY_2024/WORKING/FILING_CHECKLIST.md"
+SEP7 = "|---|---|---|---|---|---|---|"
+
+CLC_INPUTS = (
+    '{"taxable_income":"50000","st_net_before_carryover":"-1000","lt_net_before_carryover":"0",'
+    '"st_carryover_in":"0","lt_carryover_in":"0","limit":"3000"}'
+)
+CLC_SOURCES = (
+    "taxable_income: [S: %s line 15]; st_net_before_carryover: [S: %s]; lt_net_before_carryover: [S: %s]; "
+    "st_carryover_in: [S: %s]; lt_carryover_in: [S: %s]; limit: [S: %s]" % (F1040, B_SRC, B_SRC, B_SRC, B_SRC, LIMIT_SRC)
+)
+
+
+def _clc_row(row_id="C-2024-01", total="0", status="current", sources=CLC_SOURCES, inputs=CLC_INPUTS):
+    result = (
+        '{"deduction_used":"1000","st_carryover_out":"0","lt_carryover_out":"0","total_carryover_out":"%s"}' % total
+    )
+    return "| %s | Capital loss carryover | capital_loss_carryover | %s | %s | %s | %s |" % (
+        row_id,
+        inputs,
+        result,
+        sources,
+        status,
+    )
+
+
+def _calc_sheet(*rows):
+    return "# Calculations TY 2024\n\n" + CALC_HEADER + "\n" + SEP7 + "\n" + "\n".join(rows) + "\n"
+
+
+LEDGER_TEXT = (
+    LEDGER_HEADER
+    + "| 2024 | 0 [S: %s] | (1,000) [S: %s] | 1,000 [C-2024-01:deduction_used] | 0 [C-2024-01:total_carryover_out] |\n"
+    % (B_SRC, B_SRC)
+)
+
+BASE = {
+    B_SRC: "Short-term net: (1,000)\nLong-term net: 0\nCarryover in: 0\n",
+    F1040: "Line 15 taxable income: 50,000\n",
+    LIMIT_SRC: "The limit is $3,000 [S: https://www.irs.gov/taxtopics/tc409].\n",
+}
+
+
+def _write(root, files):
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def _check(tmp_path, disk, overlay, changed=None):
+    from taxcalc_recheck import check_workspace
+
+    _write(tmp_path, dict(BASE, **disk))
+    return check_workspace(tmp_path, overlay, set(overlay) if changed is None else changed)
+
+
+def test_is_agent_writable():
+    from taxcalc_recheck import READY_LINE, is_agent_writable
+
+    assert READY_LINE == "Filing readiness: READY"
+    for path in (
+        "CURRENT_STATE.md",
+        "00_CONTROL/FACT_REGISTER.md",
+        "01_STRATEGY/STRATEGY_MASTER_CURRENT.md",
+        "02_RESEARCH/a/b.md",
+        "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md",
+        "03_TAX_YEARS/TY_2024/WORKING/CALCULATIONS.md",
+        "03_TAX_YEARS/TY_2024/WORKING/sub/x.md",
+    ):
+        assert is_agent_writable(path), path
+    for path in (
+        "01_STRATEGY/STRATEGY_SEED.md",
+        "03_TAX_YEARS/TY_2024/1099s/B.md",
+        "03_TAX_YEARS/TY_2024/Filing/WORKING/x.md",
+        "03_TAX_YEARS/TY_2024/WORKING",
+        "03_TAX_YEARS/TY_ABCD/WORKING/x",
+        "03_tax_years/ty_2024/working/x.md",
+        "03_TAX_YEARS/TY_2024/working/x.md",
+        "00_control/FACT_REGISTER.md",
+        "current_state.md",
+        "00_CONTROL",
+        "README.md",
+        "00_CONTROL/../README.md",
+        "/00_CONTROL/x.md",
+    ):
+        assert not is_agent_writable(path), path
+
+
+def test_calc_row_recomputed_pass(tmp_path):
+    assert _check(tmp_path, {}, {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT}) == []
+
+
+def test_calc_row_wrong_result_blocks(tmp_path):
+    problems = _check(tmp_path, {}, {SHEET_2024: _calc_sheet(_clc_row(total="1500"))})
+    assert len(problems) == 1
+    assert problems[0].startswith(SHEET_2024 + ":5: ")
+    assert "total_carryover_out" in problems[0] and "recomputes to 0" in problems[0]
+
+
+def test_calc_row_bad_inputs_blocks(tmp_path):
+    inputs = CLC_INPUTS.replace('"limit":"3000"', '"limit":"-1"')
+    problems = _check(tmp_path, {LIMIT_SRC: "limit -1\n"}, {SHEET_2024: _calc_sheet(_clc_row(inputs=inputs))})
+    assert len(problems) == 1 and "does not recompute" in problems[0] and "limit" in problems[0]
+
+
+def test_calc_row_missing_source_blocks(tmp_path):
+    sources = CLC_SOURCES.replace("; limit: [S: %s]" % LIMIT_SRC, "")
+    problems = _check(tmp_path, {}, {SHEET_2024: _calc_sheet(_clc_row(sources=sources))})
+    assert len(problems) == 1 and "limit" in problems[0] and "no source" in problems[0]
+
+
+def test_calc_row_source_value_mismatch_blocks(tmp_path):
+    problems = _check(tmp_path, {LIMIT_SRC: "The limit is $2,000.\n"}, {SHEET_2024: _calc_sheet(_clc_row())})
+    assert len(problems) == 1 and "3000 not found in " + LIMIT_SRC in problems[0]
+
+
+def test_calc_row_extra_and_user_sources_block(tmp_path):
+    sources = CLC_SOURCES + "; operands[0]: [S: %s]" % B_SRC
+    sources = sources.replace("limit: [S: %s]" % LIMIT_SRC, "limit: [U: 2026-11-20]")
+    problems = _check(tmp_path, {}, {SHEET_2024: _calc_sheet(_clc_row(sources=sources))})
+    assert len(problems) == 2
+    assert any("operands[0]" in p and "not an input" in p for p in problems)
+    assert any("limit" in p and "FACT_REGISTER" in p for p in problems)
+
+
+def test_calc_row_calc_source_checked(tmp_path):
+    add = '| C-2024-01 | Opening | arithmetic | {"op":"add","operands":["0"]} | {"result":"0"} | operands[0]: [S: %s] | current |' % B_SRC
+    clc = _clc_row("C-2024-02", sources=CLC_SOURCES.replace("st_carryover_in: [S: %s]" % B_SRC, "st_carryover_in: [C-2024-01]"))
+    assert _check(tmp_path, {}, {SHEET_2024: _calc_sheet(add, clc)}) == []
+    bad = _clc_row("C-2024-02", sources=CLC_SOURCES.replace("taxable_income: [S: %s line 15]" % F1040, "taxable_income: [C-2024-01]"))
+    problems = _check(tmp_path, {}, {SHEET_2024: _calc_sheet(add, bad)})
+    assert len(problems) == 1 and "taxable_income" in problems[0] and "C-2024-01" in problems[0]
+
+
+def test_calc_id_year_and_duplicates_block(tmp_path):
+    problems = _check(tmp_path, {}, {SHEET_2024: _calc_sheet(_clc_row("C-2023-01"), _clc_row(), _clc_row())})
+    assert any("C-2023-01" in p and "2024" in p for p in problems)
+    assert any("C-2024-01" in p and "twice" in p for p in problems)
+
+
+def test_calc_row_edit_blocks(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row())}
+    edited = _calc_sheet(_clc_row().replace("Capital loss carryover", "Carryover"))
+    problems = _check(tmp_path, disk, {SHEET_2024: edited})
+    assert len(problems) == 1 and "C-2024-01" in problems[0] and "Purpose" in problems[0]
+
+
+def test_calc_row_delete_blocks(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row())}
+    problems = _check(tmp_path, disk, {SHEET_2024: _calc_sheet()})
+    assert len(problems) == 1 and "C-2024-01" in problems[0] and "deleted" in problems[0]
+    problems = _check(tmp_path, disk, {SHEET_2024: None})
+    assert len(problems) == 1 and problems[0].startswith(SHEET_2024 + ":0: ")
+
+
+def test_calc_sheet_unreadable_on_disk_blocks(tmp_path):
+    problems = _check(tmp_path, {SHEET_2024: "no table"}, {SHEET_2024: _calc_sheet(_clc_row())})
+    assert problems == [SHEET_2024 + ":0: cannot verify changes to an unreadable calculation sheet; ask the user"]
+
+
+def test_supersede_allowed(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row())}
+    new = _calc_sheet(_clc_row(status="superseded by C-2024-02"), _clc_row("C-2024-02"))
+    assert _check(tmp_path, disk, {SHEET_2024: new}) == []
+    for status in ("superseded by C-2024-01", "superseded by C-2024-09"):
+        assert _check(tmp_path, disk, {SHEET_2024: _calc_sheet(_clc_row(status=status), _clc_row("C-2024-02"))})
+    back = _calc_sheet(_clc_row(status="superseded by C-2024-02"), _clc_row("C-2024-02"))
+    problems = _check(tmp_path, {SHEET_2024: back}, {SHEET_2024: _calc_sheet(_clc_row(), _clc_row("C-2024-02"))})
+    assert len(problems) == 1 and "Status" in problems[0]
+
+
+def test_tag_to_superseded_row_blocks(tmp_path):
+    sheet = _calc_sheet(_clc_row(status="superseded by C-2024-02"), _clc_row("C-2024-02"))
+    problems = _check(tmp_path, {SHEET_2024: sheet}, {LEDGER: LEDGER_TEXT})
+    assert len(problems) == 2 and all("superseded by C-2024-02" in p for p in problems)
+
+
+def test_tag_value_mismatch_blocks(tmp_path):
+    ledger = LEDGER_TEXT.replace("0 [C-2024-01:total", "1,500 [C-2024-01:total")
+    problems = _check(tmp_path, {SHEET_2024: _calc_sheet(_clc_row())}, {LEDGER: ledger})
+    assert problems == [LEDGER + ":3: 1,500 tagged C-2024-01:total_carryover_out, which is 0; write 0"]
+
+
+def test_tag_unknown_row_blocks(tmp_path):
+    problems = _check(tmp_path, {SHEET_2024: _calc_sheet(_clc_row())}, {"00_CONTROL/NOTES.md": "x $1,000 [C-2024-07:deduction_used]\n"})
+    assert len(problems) == 1 and "C-2024-07" in problems[0]
+    problems = _check(tmp_path, {}, {"00_CONTROL/NOTES.md": "x $1,000 [C-2019-01:deduction_used]\n"})
+    assert len(problems) == 1 and "03_TAX_YEARS/TY_2019/WORKING/CALCULATIONS.md" in problems[0]
+    problems = _check(tmp_path, {SHEET_2024: _calc_sheet(_clc_row())}, {"00_CONTROL/NOTES.md": "x $1,000 [C-2024-01]\n"})
+    assert len(problems) == 1 and "output" in problems[0]
+
+
+def test_tag_resolves_against_overlay_sheet(tmp_path):
+    overlay = {SHEET_2024: _calc_sheet(_clc_row()), "00_CONTROL/NOTES.md": "used $1,000 [C-2024-01:deduction_used]\n"}
+    assert _check(tmp_path, {}, overlay) == []
+
+
+def test_untraceable_money_blocks(tmp_path):
+    problems = _check(tmp_path, {}, {"00_CONTROL/NOTES.md": "intro\nwe paid $1,500 in fees\n"})
+    assert problems == [
+        "00_CONTROL/NOTES.md:2: $1,500 has no calculation tag or source citation; "
+        "compute it with the calculator and tag it, or cite its source"
+    ]
+
+
+def test_untraceable_table_cell_blocks(tmp_path):
+    problems = _check(tmp_path, {}, {LEDGER: LEDGER_HEADER + "| 2024 | 1500 | — | — | — |\n"})
+    assert len(problems) == 1 and problems[0].startswith(LEDGER + ":3: 1500 has no calculation tag")
+
+
+def test_user_trace_only_in_fact_register(tmp_path):
+    text = "Prior loss $5,000 [U: 2026-11-20]\n"
+    assert _check(tmp_path, {}, {"00_CONTROL/FACT_REGISTER.md": text}) == []
+    problems = _check(tmp_path, {}, {"00_CONTROL/NOTES.md": text})
+    assert len(problems) == 1 and "00_CONTROL/FACT_REGISTER.md" in problems[0]
+
+
+def test_citation_pass_including_dates(tmp_path):
+    overlay = {"00_CONTROL/NOTES.md": "Income 50000.00 [S: %s]; filed 2024-03-01 [S: %s p.1]\n" % (F1040, F1040)}
+    assert _check(tmp_path, {F1040: "Taxable income $50,000. Filed Mar 1, 2024\n"}, overlay) == []
+    assert _check(tmp_path, {F1040: "Taxable income $50,000. Filed March 1 2024\n"}, overlay) == []
+    assert len(_check(tmp_path, {F1040: "Taxable income $50,000. Filed March 2, 2024\n"}, overlay)) == 1
+
+
+def test_citation_non_text_source_existence_only(tmp_path):
+    pdf = "03_TAX_YEARS/TY_2024/W2s/w2.pdf"
+    (tmp_path / "03_TAX_YEARS/TY_2024/W2s").mkdir(parents=True)
+    (tmp_path / pdf).write_bytes(b"%PDF\xff\xfe")
+    assert _check(tmp_path, {}, {"00_CONTROL/NOTES.md": "wages $90,000 [S: %s box 1]\n" % pdf}) == []
+
+
+def test_citation_missing_file_blocks(tmp_path):
+    problems = _check(tmp_path, {}, {"00_CONTROL/NOTES.md": "wages $90,000 [S: 03_TAX_YEARS/TY_2024/W2s/w2.md]\n"})
+    assert len(problems) == 1 and "does not exist" in problems[0]
+    overlay = {"00_CONTROL/NOTES.md": "fee $10.00 [S: %s]\n" % B_SRC, B_SRC: None}
+    problems = _check(tmp_path, {}, overlay, changed={"00_CONTROL/NOTES.md"})
+    assert len(problems) == 1 and "does not exist" in problems[0]
+
+
+def test_citation_value_absent_blocks(tmp_path):
+    problems = _check(tmp_path, {}, {"00_CONTROL/NOTES.md": "income $51,000 [S: %s]\n" % F1040})
+    assert problems == ["00_CONTROL/NOTES.md:1: $51,000 not found in %s; cite the file that shows it, or correct the value" % F1040]
+
+
+def test_citation_outside_root_blocks(tmp_path):
+    import os
+
+    root = tmp_path / "ws"
+    root.mkdir()
+    (tmp_path / "outside.md").write_text("$1,000\n", encoding="utf-8")
+    (root / "02_RESEARCH").mkdir()
+    os.symlink(str(tmp_path / "outside.md"), str(root / "02_RESEARCH" / "link.md"))
+    for ref in ("../outside.md", str(tmp_path / "outside.md"), "02_RESEARCH/link.md"):
+        problems = _check(root, {}, {"00_CONTROL/NOTES.md": "fee $1,000 [S: %s]\n" % ref})
+        assert len(problems) == 1 and problems[0].startswith("00_CONTROL/NOTES.md:1: "), ref
+
+
+def test_url_citation_only_in_research(tmp_path):
+    text = "limit $3,000 [S: https://www.irs.gov/taxtopics/tc409]\n"
+    assert _check(tmp_path, {}, {"02_RESEARCH/limits.md": text}) == []
+    assert _check(tmp_path, {}, {"00_CONTROL/SOURCE_LEDGER.md": text}) == []
+    problems = _check(tmp_path, {}, {"00_CONTROL/NOTES.md": text})
+    assert len(problems) == 1 and "URL" in problems[0]
+
+
+def test_ledger_chain_break_blocks(tmp_path):
+    src = "03_TAX_YEARS/TY_2024/Filing/src.md"
+    head = "| Year | Opening | Closing |\n|---|---|---|\n"
+    row = "| %s | %s [S: " + src + "] | %s [S: " + src + "] |\n"
+    good = head + row % (2023, 100, 200) + "| 2024 | — | — |\n" + row % (2025, 50, 300) + row % (2026, 300, 300)
+    assert _check(tmp_path, {src: "100 200 300 50"}, {LEDGER: good}) == []
+    bad = head + row % (2023, 100, 200) + row % (2024, 300, 300)
+    problems = _check(tmp_path, {src: "100 200 300"}, {LEDGER: bad})
+    assert problems == [LEDGER + ":4: Opening 300 does not equal the previous row's Closing 200; write 200"]
+
+
+AW = "03_TAX_YEARS/TY_2022/WORKING/AMENDMENT_WINDOW.md"
+SHEET_2022 = "03_TAX_YEARS/TY_2022/WORKING/CALCULATIONS.md"
+ACCEPT = "03_TAX_YEARS/TY_2022/Filing/acceptance.md"
+
+
+def _deadline_sheet(flags="[]"):
+    inputs = (
+        '{"filing_date":"2023-03-01","due_date":"2023-04-15","payments":[{"date":"2023-04-15","kind":"withholding"}],'
+        '"holidays":[],"flags":%s}' % flags
+    )
+    if flags == "[]":
+        final, status = "2026-04-15", "computed"
+    else:
+        final, status = "", "needs_review"
+    result = (
+        '{"deemed_filing_date":"2023-04-15","three_year_date":"2026-04-15","latest_deemed_payment":"2023-04-15",'
+        '"two_year_date":"2025-04-15","unadjusted_deadline":"2026-04-15","final_deadline":"%s","status":"%s"}'
+        % (final, status)
+    )
+    sources = "filing_date: [S: %s]; due_date: [S: %s]; payments[0].date: [S: %s]" % (ACCEPT, ACCEPT, ACCEPT)
+    row = "| C-2022-01 | Refund window | refund_deadline | %s | %s | %s | current |" % (inputs, result, sources)
+    return CALC_HEADER + "\n" + SEP7 + "\n" + row + "\n"
+
+
+DEADLINES = (
+    "# Amendment window\n"
+    "- **Unadjusted deadline:** 2026-04-15 [C-2022-01:unadjusted_deadline]\n"
+    "- **Refund-claim deadline:** 2026-04-15 [C-2022-01:final_deadline]\n"
+)
+
+
+def test_deadline_lines_pass(tmp_path):
+    disk = {ACCEPT: "Filed March 1, 2023. Due 2023-04-15. Withholding 2023-04-15.\n"}
+    assert _check(tmp_path, disk, {SHEET_2022: _deadline_sheet(), AW: DEADLINES}) == []
+    review = DEADLINES.replace("2026-04-15 [C-2022-01:final_deadline]", "needs review [C-2022-01:status]")
+    assert _check(tmp_path, disk, {SHEET_2022: _deadline_sheet('["disability"]'), AW: review}) == []
+    problems = _check(tmp_path, disk, {SHEET_2022: _deadline_sheet('["disability"]'), AW: DEADLINES})
+    assert problems and all(p.startswith(AW + ":3: ") for p in problems)
+
+
+def test_deadline_line_untagged_blocks(tmp_path):
+    disk = {ACCEPT: "Filed March 1, 2023. Due 2023-04-15.\n", SHEET_2022: _deadline_sheet()}
+    text = DEADLINES.replace("2026-04-15 [C-2022-01:final_deadline]", "2026-04-15")
+    problems = _check(tmp_path, disk, {AW: text})
+    assert len(problems) == 1 and problems[0].startswith(AW + ":3: ") and "refund_deadline" in problems[0]
+    problems = _check(tmp_path, disk, {AW: DEADLINES.replace(" 2026-04-15 [C-2022-01:final_deadline]", "")})
+    assert len(problems) == 1 and problems[0].startswith(AW + ":3: ")
+
+
+READY_CHECKLIST = (
+    "# Filing checklist TY 2024\n"
+    "\n"
+    "Filing readiness: READY\n"
+    "\n"
+    "## Inputs to verify\n"
+    "\n"
+    "- 50,000 [S: %s]\n"
+    "- (1,000) [S: %s]\n"
+    "- 0 [S: %s]\n"
+    "- 3,000 [S: %s]\n"
+    "\n"
+    "## Notes\n"
+) % (F1040, B_SRC, B_SRC, LIMIT_SRC)
+
+
+def test_readiness_requires_input_list(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT}
+    missing = READY_CHECKLIST.replace("- 3,000 [S: %s]\n" % LIMIT_SRC, "")
+    problems = _check(tmp_path, disk, {CHECKLIST: missing})
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":5: ") and "3000" in problems[0]
+    problems = _check(tmp_path, disk, {CHECKLIST: "Filing readiness: READY\n"})
+    assert len(problems) == 1 and "## Inputs to verify" in problems[0]
+
+
+def test_readiness_full_pass(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT}
+    assert _check(tmp_path, disk, {CHECKLIST: READY_CHECKLIST}) == []
+    not_ready = READY_CHECKLIST.replace("READY", "NOT READY")
+    disk_bad = dict(disk, **{"00_CONTROL/NOTES.md": "paid $1,500\n"})
+    assert _check(tmp_path, disk_bad, {CHECKLIST: not_ready}) == []
+    problems = _check(tmp_path, disk_bad, {CHECKLIST: READY_CHECKLIST})
+    assert len(problems) == 1 and problems[0].startswith("00_CONTROL/NOTES.md:1: ")
+
+
+def test_readiness_ignores_protected_and_hidden_files(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT, "README.md": "paid $1,500\n"}
+    (tmp_path / "00_CONTROL").mkdir()
+    (tmp_path / "00_CONTROL" / ".DS_Store").write_bytes(b"\xff\xfe\x00")
+    assert _check(tmp_path, disk, {CHECKLIST: READY_CHECKLIST}) == []
+
+
+def test_fresh_workspace_plain_prose_passes(tmp_path):
+    text = "In 2024, Form 8606 line 15 under §1211(b) at 37% per IRS Pub. 550, due 2026-10-13.\n"
+    overlay = {"CURRENT_STATE.md": text, "00_CONTROL/ENGAGEMENT_CHARTER.md": "# Charter\n\nTY_2024 work.\n"}
+    from taxcalc_recheck import check_workspace
+
+    assert check_workspace(tmp_path, overlay, set(overlay)) == []
+
+
+def test_problem_message_names_fix(tmp_path):
+    problems = _check(tmp_path, {}, {SHEET_2024: _calc_sheet(_clc_row(total="1,500"))})
+    assert len(problems) == 1
+    message = problems[0]
+    assert message.startswith(SHEET_2024 + ":5: ")
+    assert "C-2024-01" in message and "1,500" in message and "recomputes to 0" in message and "write 0" in message
+
+
+def test_changed_paths_scope(tmp_path):
+    from taxcalc_recheck import check_workspace
+
+    assert check_workspace(tmp_path, {"README.md": "paid $1,500\n"}, {"README.md"}) == []
+    assert check_workspace(tmp_path, {B_SRC: "paid $1,500\n"}, {B_SRC}) == []
+    for bad in ("/etc/x.md", "00_CONTROL/../00_CONTROL/x.md"):
+        problems = check_workspace(tmp_path, {bad: "x\n"}, {bad})
+        assert len(problems) == 1 and problems[0].startswith(bad + ":0: "), bad
+    problems = check_workspace(tmp_path, {"00_control/x.md": "x\n"}, {"00_control/x.md"})
+    assert len(problems) == 1 and "casing" in problems[0]
+    (tmp_path / "00_CONTROL").mkdir()
+    (tmp_path / "00_CONTROL" / "bin.md").write_bytes(b"\xff\xfe paid")
+    problems = check_workspace(tmp_path, {}, {"00_CONTROL/bin.md"})
+    assert len(problems) == 1 and "UTF-8" in problems[0]
+
+
+def test_scan_error_becomes_problem(tmp_path):
+    from taxcalc_recheck import check_workspace
+
+    problems = check_workspace(tmp_path, {"00_CONTROL/x.md": "ok\nabout $1.5k\n"}, {"00_CONTROL/x.md"})
+    assert len(problems) == 1 and problems[0].startswith("00_CONTROL/x.md:2: unreadable amount")

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from typing import Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Dict, List, Optional, Set, Tuple
 
 import taxcalc_math
 
@@ -341,3 +343,724 @@ def parse_calc_sheet(text: str) -> List[CalcRow]:
             break
         rows.append(_parse_calc_row(lines[index], index + 1))
     return rows
+
+
+# --- The rules ---------------------------------------------------------------
+
+READY_LINE = "Filing readiness: READY"
+FACT_REGISTER = "00_CONTROL/FACT_REGISTER.md"
+SOURCE_LEDGER = "00_CONTROL/SOURCE_LEDGER.md"
+INPUTS_HEADING = "## Inputs to verify"
+_OPEN_DIRS = ("00_CONTROL", "02_RESEARCH", "04_LONG_TERM_RECORDS")
+_SEED = ("01_STRATEGY", "STRATEGY_SEED.md")
+_YEAR_DIR_RE = re.compile(r"TY_[0-9]{4}")
+_SHEET_PATH_RE = re.compile(r"03_TAX_YEARS/TY_([0-9]{4})/WORKING/CALCULATIONS\.md")
+_CHECKLIST_RE = re.compile(r"03_TAX_YEARS/TY_([0-9]{4})/WORKING/FILING_CHECKLIST\.md")
+_TEXT_SUFFIXES = (".md", ".txt", ".csv")
+_ERROR_LINE_RE = re.compile(r"([0-9]+): (.*)", re.DOTALL)
+_ISO_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_INPUT_KEY_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[([0-9]+)\])?(?:\.([A-Za-z_][A-Za-z0-9_]*))?")
+_SOURCE_NUMBER_RE = re.compile(r"(?<![0-9.,])(?P<sign>[-\u2212(])?\$? ?(?P<num>[0-9][0-9,]*(?:\.[0-9]+)?)")
+_DEADLINE_RE = re.compile(r"[-*\s]*(Unadjusted deadline|Refund-claim deadline)[*_\s]*:(.*)")
+_DEADLINE_FIELDS = {"Unadjusted deadline": "unadjusted_deadline", "Refund-claim deadline": "final_deadline"}
+_MONTHS = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+_SUPERSEDED = "superseded by "
+
+_Key = Tuple[str, object]  # ("a", Decimal) or ("d", ISO date)
+
+
+def _writable_parts(parts: List[str]) -> bool:
+    if len(parts) == 1:
+        return parts[0] == "CURRENT_STATE.md"
+    top = parts[0]
+    if top in _OPEN_DIRS:
+        return True
+    if top == _SEED[0]:
+        return tuple(parts) != _SEED
+    if top == "03_TAX_YEARS":
+        return len(parts) >= 4 and _YEAR_DIR_RE.fullmatch(parts[1]) is not None and parts[2] == "WORKING"
+    return False
+
+
+def _plain_parts(path: str) -> Optional[List[str]]:
+    if not path or path.startswith("/") or "\\" in path or re.match(r"[A-Za-z]:", path):
+        return None
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    return parts
+
+
+def is_agent_writable(path: str) -> bool:
+    """The core.md write allow-list, with exact folder-name casing, for a workspace-relative POSIX path."""
+    parts = _plain_parts(path)
+    return parts is not None and _writable_parts(parts)
+
+
+def _casing_variant(path: str) -> bool:
+    parts = _plain_parts(path)
+    if parts is None:
+        return False
+    canon = {name.lower(): name for name in _OPEN_DIRS + _SEED + ("CURRENT_STATE.md", "03_TAX_YEARS", "WORKING")}
+    fixed = [canon.get(part.lower(), part) for part in parts]
+    if len(fixed) > 1 and fixed[0] == "03_TAX_YEARS" and fixed[1].lower().startswith("ty_"):
+        fixed[1] = "TY_" + fixed[1][3:]
+    return fixed != parts and _writable_parts(fixed)
+
+
+def sheet_path(year: str) -> str:
+    return "03_TAX_YEARS/TY_%s/WORKING/CALCULATIONS.md" % year
+
+
+class _Unreadable(Exception):
+    pass
+
+
+class _Problems:
+    def __init__(self) -> None:
+        self.items: Set[Tuple[str, int, str]] = set()
+
+    def add(self, path: str, line: int, what: str, fix: str) -> None:
+        self.items.add((path, line, "%s; %s" % (what, fix)))
+
+    def error(self, path: str, exc: RecheckError) -> None:
+        match = _ERROR_LINE_RE.fullmatch(str(exc))
+        line, text = (int(match.group(1)), match.group(2)) if match else (0, str(exc))
+        self.items.add((path, line, "%s; fix it so the file can be checked" % text))
+
+    def lines(self) -> List[str]:
+        return ["%s:%d: %s" % item for item in sorted(self.items)]
+
+
+class _Workspace:
+    def __init__(self, root: Path, files: Dict[str, Optional[str]]) -> None:
+        self.root = Path(root)
+        self.real_root = self.root.resolve()
+        self.files = files
+        self._sheets: Dict[str, Tuple[Optional[List[CalcRow]], Optional[str]]] = {}
+
+    def path_problem(self, rel: str) -> Optional[str]:
+        if _plain_parts(rel) is None:
+            return "is not a plain workspace-relative path"
+        try:
+            (self.root / rel).resolve().relative_to(self.real_root)
+        except (ValueError, OSError, RuntimeError):
+            return "resolves outside the workspace"
+        return None
+
+    def disk_text(self, rel: str) -> Optional[str]:
+        path = self.root / rel
+        try:
+            if not path.is_file():
+                return None
+            return path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            raise _Unreadable(rel) from None
+
+    def text(self, rel: str) -> Optional[str]:
+        if rel in self.files:
+            return self.files[rel]
+        return self.disk_text(rel)
+
+    def exists(self, rel: str) -> bool:
+        if rel in self.files:
+            return self.files[rel] is not None
+        return (self.root / rel).is_file()
+
+    def sheet(self, year: str) -> Tuple[Optional[List[CalcRow]], Optional[str]]:
+        if year not in self._sheets:
+            path = sheet_path(year)
+            try:
+                text = self.text(path)
+            except _Unreadable:
+                text, error = None, "%s is not UTF-8 text" % path
+            else:
+                error = None if text is not None else "%s does not exist" % path
+            rows = None
+            if text is not None:
+                try:
+                    rows = parse_calc_sheet(text)
+                except RecheckError:
+                    error = "%s cannot be read" % path
+            self._sheets[year] = (rows, error)
+        return self._sheets[year]
+
+    def row(self, ref: str) -> Tuple[Optional[CalcRow], Optional[str]]:
+        rows, error = self.sheet(ref[2:6])
+        if rows is None:
+            return None, error
+        for row in rows:
+            if row.id == ref:
+                return row, None
+        return None, "%s is not in %s" % (ref, sheet_path(ref[2:6]))
+
+    def all_writable(self) -> List[str]:
+        found = set()
+        for dirpath, dirnames, filenames in os.walk(str(self.root)):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            for name in filenames:
+                if name.startswith("."):
+                    continue
+                rel = os.path.relpath(os.path.join(dirpath, name), str(self.root)).replace(os.sep, "/")
+                if is_agent_writable(rel):
+                    found.add(rel)
+        for rel, text in self.files.items():
+            if text is None:
+                found.discard(rel)
+            elif is_agent_writable(rel):
+                found.add(rel)
+        return sorted(found)
+
+
+def _value_key(value: Value) -> _Key:
+    return ("d", value.date) if value.date is not None else ("a", value.amount)
+
+
+def _string_key(text: object) -> Optional[_Key]:
+    if not isinstance(text, str):
+        return None
+    if _ISO_RE.fullmatch(text):
+        try:
+            date.fromisoformat(text)
+        except ValueError:
+            return None
+        return ("d", text)
+    try:
+        return ("a", taxcalc_math.parse_amount(text))
+    except taxcalc_math.CalcError:
+        return None
+
+
+def _matches(key: _Key, text: object) -> bool:
+    return _string_key(text) == key
+
+
+def _show(text: object) -> str:
+    return text if isinstance(text, str) and text else '""'
+
+
+def _same_result(want: object, got: object) -> bool:
+    want_key, got_key = _string_key(want), _string_key(got)
+    if want_key is not None and want_key[0] == "a" and got_key is not None:
+        return want_key == got_key
+    return want == got
+
+
+def _found_in(text: str, key: _Key) -> bool:
+    if key[0] == "a":
+        for match in _SOURCE_NUMBER_RE.finditer(text):
+            number = Decimal(match.group("num").replace(",", ""))
+            sign = match.group("sign")
+            if sign == "(" and text[match.end() : match.end() + 1] != ")":
+                sign = None
+            if (-number if sign else number) == key[1]:
+                return True
+        return False
+    iso = str(key[1])
+    if re.search(r"(?<![0-9])%s(?![0-9])" % re.escape(iso), text):
+        return True
+    day = date.fromisoformat(iso)
+    month = _MONTHS[day.month - 1]
+    pattern = r"(?<![^\W_])(?:%s|%s)\.?\s+0?%d,?\s+%d(?![0-9])" % (month, month[:3], day.day, day.year)
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def _check_citation(ws: _Workspace, problems: _Problems, path: str, line: int, label: str, key: _Key, ref: str) -> None:
+    if ref.startswith("http://") or ref.startswith("https://"):
+        if path != SOURCE_LEDGER and not path.startswith("02_RESEARCH/"):
+            problems.add(
+                path,
+                line,
+                "%s cites a URL" % label,
+                "URL citations belong only in %s and 02_RESEARCH/; cite the workspace file that records the source"
+                % SOURCE_LEDGER,
+            )
+        return
+    bad = ws.path_problem(ref)
+    if bad:
+        problems.add(path, line, "%s cites %s, which %s" % (label, ref, bad), "cite a file inside the workspace by its relative path")
+        return
+    if not ws.exists(ref):
+        problems.add(path, line, "%s cites %s, which does not exist" % (label, ref), "cite an existing file")
+        return
+    if not ref.lower().endswith(_TEXT_SUFFIXES):
+        return
+    try:
+        text = ws.text(ref) or ""
+    except _Unreadable:
+        problems.add(path, line, "%s cites %s, which is not UTF-8 text" % (label, ref), "cite a readable text file")
+        return
+    if not _found_in(text, key):
+        problems.add(path, line, "%s not found in %s" % (label, ref), "cite the file that shows it, or correct the value")
+
+
+def _resolve_tag(ws: _Workspace, trace: Trace) -> Tuple[Optional[CalcRow], Optional[str], Optional[str]]:
+    """(row, output name, problem) for a calculation trace."""
+    row, error = ws.row(trace.ref)
+    if row is None:
+        return None, None, "%s cannot be resolved: %s; record the calculation in that sheet first" % (trace.ref, error)
+    if row.status != "current":
+        return None, None, "%s is %s; tag the current row instead" % (trace.ref, row.status)
+    output = trace.output
+    if output is None:
+        if len(row.result) != 1:
+            return None, None, "%s has several outputs; name one, e.g. [%s:%s]" % (
+                trace.ref,
+                trace.ref,
+                sorted(row.result)[0] if row.result else "output",
+            )
+        output = next(iter(row.result))
+    if output not in row.result:
+        return None, None, "%s has no output '%s'; use one of: %s" % (trace.ref, output, ", ".join(sorted(row.result)))
+    return row, output, None
+
+
+def _check_value(ws: _Workspace, problems: _Problems, path: str, value: Value) -> None:
+    trace = value.trace
+    if trace is None:
+        if value.amount is not None:
+            problems.add(
+                path,
+                value.line,
+                "%s has no calculation tag or source citation" % value.raw,
+                "compute it with the calculator and tag it, or cite its source",
+            )
+        return
+    key = _value_key(value)
+    if trace.kind == "user":
+        if path != FACT_REGISTER:
+            problems.add(
+                path,
+                value.line,
+                "%s has a user-stated tag outside %s" % (value.raw, FACT_REGISTER),
+                "record the fact there and cite it with [S: %s]" % FACT_REGISTER,
+            )
+    elif trace.kind == "source":
+        _check_citation(ws, problems, path, value.line, value.raw, key, trace.ref)
+    else:
+        row, output, error = _resolve_tag(ws, trace)
+        if error:
+            problems.add(path, value.line, "%s tagged %s" % (value.raw, trace.ref), error)
+        elif not row.result[output]:
+            problems.add(
+                path,
+                value.line,
+                "%s tagged %s:%s, which is empty" % (value.raw, trace.ref, output),
+                "the calculation needs review; write 'needs review' instead of a value",
+            )
+        elif not _matches(key, row.result[output]):
+            shown = row.result[output]
+            problems.add(
+                path, value.line, "%s tagged %s:%s, which is %s" % (value.raw, trace.ref, output, shown), "write %s" % shown
+            )
+
+
+def _input_keys(function: str, inputs: dict) -> List[str]:
+    keys = []
+    for pattern in taxcalc_math.INPUT_SOURCE_KEYS.get(function, []):
+        if "[*]" not in pattern:
+            if pattern in inputs:
+                keys.append(pattern)
+            continue
+        base, _, rest = pattern.partition("[*]")
+        items = inputs.get(base)
+        if isinstance(items, list):
+            keys.extend("%s[%d]%s" % (base, i, rest) for i in range(len(items)))
+    return keys
+
+
+def _lookup(inputs: dict, key: str) -> object:
+    match = _INPUT_KEY_RE.fullmatch(key)
+    value: object = inputs.get(match.group(1)) if match else None
+    if match and match.group(2) is not None:
+        index = int(match.group(2))
+        value = value[index] if isinstance(value, list) and index < len(value) else None
+    if match and match.group(3) is not None:
+        value = value.get(match.group(3)) if isinstance(value, dict) else None
+    return value
+
+
+def _check_input_source(ws: _Workspace, problems: _Problems, path: str, row: CalcRow, key: str, trace: Trace) -> None:
+    label = "%s input %s" % (row.id, key)
+    value = _lookup(row.inputs, key)
+    typed = _string_key(value)
+    if typed is None:
+        problems.add(path, row.line, "%s is not an amount or ISO date" % label, "write it as a JSON string amount or date")
+        return
+    if trace.kind == "user":
+        problems.add(
+            path,
+            row.line,
+            "%s has a user-stated tag" % label,
+            "cite [S: %s] instead, after recording the fact there" % FACT_REGISTER,
+        )
+    elif trace.kind == "source":
+        _check_citation(ws, problems, path, row.line, "%s %s" % (label, value), typed, trace.ref)
+    else:
+        source, output, error = _resolve_tag(ws, trace)
+        if error:
+            problems.add(path, row.line, "%s is tagged %s" % (label, trace.ref), error)
+        elif not _matches(typed, source.result[output]):
+            shown = _show(source.result[output])
+            problems.add(
+                path,
+                row.line,
+                "%s is %s but %s:%s is %s" % (label, value, trace.ref, output, shown),
+                "use %s, the value that row computed" % shown,
+            )
+
+
+def _recompute_row(ws: _Workspace, problems: _Problems, path: str, row: CalcRow) -> None:
+    function = taxcalc_math.FUNCTIONS.get(row.function)
+    if function is None:
+        problems.add(
+            path,
+            row.line,
+            "%s names unknown function '%s'" % (row.id, row.function),
+            "use one of: %s" % ", ".join(sorted(taxcalc_math.FUNCTIONS)),
+        )
+        return
+    keys = _input_keys(row.function, row.inputs)
+    for key in keys:
+        if key not in row.sources:
+            problems.add(
+                path,
+                row.line,
+                "%s input %s has no source" % (row.id, key),
+                "add '%s: [S: <file>]' or a calculation tag to Sources" % key,
+            )
+        else:
+            _check_input_source(ws, problems, path, row, key, row.sources[key])
+    for key in row.sources:
+        if key not in keys:
+            problems.add(path, row.line, "%s Sources names %s, which is not an input" % (row.id, key), "remove it")
+    try:
+        computed = function(**row.inputs)
+    except taxcalc_math.CalcError as exc:
+        problems.add(path, row.line, "%s does not recompute: %s" % (row.id, exc), "fix its Inputs")
+        return
+    except Exception as exc:  # wrong arguments or types: fail closed
+        problems.add(
+            path, row.line, "%s Inputs do not fit %s (%s)" % (row.id, row.function, type(exc).__name__),
+            "give exactly that function's arguments",
+        )
+        return
+    if set(row.result) != set(computed):
+        problems.add(
+            path,
+            row.line,
+            "%s Result must have exactly the keys %s" % (row.id, ", ".join(sorted(computed))),
+            "write the calculator's full result",
+        )
+        return
+    for name in sorted(computed):
+        if not _same_result(row.result[name], computed[name]):
+            shown = _show(computed[name])
+            problems.add(
+                path,
+                row.line,
+                "%s Result %s is %s, which recomputes to %s" % (row.id, name, _show(row.result[name]), shown),
+                "write %s" % shown,
+            )
+
+
+def _raw_sources(lines: List[str], row: CalcRow) -> str:
+    return _cells(lines[row.line - 1])[CALC_COLUMNS.index("Sources")].strip()
+
+
+def _check_history(problems: _Problems, path: str, text: str, rows: List[CalcRow], disk: str) -> Set[str]:
+    """Append-only rules against the on-disk sheet. Returns the IDs that were current on disk."""
+    try:
+        old_rows = parse_calc_sheet(disk)
+    except RecheckError:
+        problems.add(path, 0, "cannot verify changes to an unreadable calculation sheet", "ask the user")
+        return set()
+    new_lines, old_lines = _split_lines(text), _split_lines(disk)
+    new_by_id: Dict[str, CalcRow] = {}
+    for row in rows:
+        new_by_id.setdefault(row.id, row)
+    current = set()
+    for old in old_rows:
+        new = new_by_id.get(old.id)
+        if new is None:
+            problems.add(path, 0, "%s was deleted" % old.id, "restore it; calculation rows are append-only")
+            continue
+        if old.status == "current":
+            current.add(old.id)
+        cells = (
+            ("Purpose", old.purpose, new.purpose),
+            ("Function", old.function, new.function),
+            ("Inputs", old.inputs, new.inputs),
+            ("Result", old.result, new.result),
+            ("Sources", _raw_sources(old_lines, old), _raw_sources(new_lines, new)),
+        )
+        for name, before, after in cells:
+            if before != after:
+                problems.add(
+                    path,
+                    new.line,
+                    "%s changed its %s" % (old.id, name),
+                    "restore it; add a new row and mark this one superseded instead",
+                )
+        if new.status != old.status and not (old.status == "current" and new.status.startswith(_SUPERSEDED)):
+            problems.add(
+                path,
+                new.line,
+                "%s Status changed from '%s' to '%s'" % (old.id, old.status, new.status),
+                "only 'current' may become 'superseded by <ID>'; restore it",
+            )
+    known = {row.id for row in old_rows}
+    return current | (set(new_by_id) - known)
+
+
+def _check_sheet(ws: _Workspace, problems: _Problems, path: str, year: str, text: str) -> None:
+    try:
+        rows = parse_calc_sheet(text)
+    except RecheckError as exc:
+        problems.error(path, exc)
+        return
+    by_id: Dict[str, CalcRow] = {}
+    for row in rows:
+        if row.id in by_id:
+            problems.add(path, row.line, "%s appears twice" % row.id, "give each row its own ID")
+        else:
+            by_id[row.id] = row
+        if row.id[2:6] != year:
+            problems.add(path, row.line, "%s is in the TY_%s sheet" % (row.id, year), "use a C-%s-NN ID" % year)
+    try:
+        disk = ws.disk_text(path)
+    except _Unreadable:
+        problems.add(path, 0, "cannot verify changes to an unreadable calculation sheet", "ask the user")
+        return
+    if disk is not None:
+        moving = _check_history(problems, path, text, rows, disk)
+    else:
+        moving = set(by_id)
+    for row in rows:
+        if row.status == "current":
+            _recompute_row(ws, problems, path, row)
+            continue
+        target = row.status[len(_SUPERSEDED) :]
+        if target == row.id:
+            problems.add(path, row.line, "%s is superseded by itself" % row.id, "name the row that replaces it")
+        elif target not in by_id:
+            problems.add(
+                path, row.line, "%s is superseded by %s, which is not in this sheet" % (row.id, target), "add the new row first"
+            )
+        elif row.id in moving and by_id[target].status != "current":
+            problems.add(
+                path,
+                row.line,
+                "%s is superseded by %s, which is not current" % (row.id, target),
+                "name the current row that replaces it",
+            )
+
+
+def _amount_tables(lines: List[str]):
+    index = 0
+    while index < len(lines):
+        if _is_row(lines[index]) and index + 1 < len(lines) and _is_separator(lines[index + 1]):
+            header = [_header_key(cell) for cell in _cells(lines[index])]
+            index += 2
+            rows = []
+            while index < len(lines) and _is_row(lines[index]):
+                rows.append((index + 1, _cells(lines[index])))
+                index += 1
+            if "opening" in header and "closing" in header:
+                yield header.index("opening"), header.index("closing"), rows
+            continue
+        index += 1
+
+
+def _check_chain(problems: _Problems, path: str, text: str) -> None:
+    for opening, closing, rows in _amount_tables(_split_lines(text)):
+        previous: Optional[Value] = None
+        for number, cells in rows:
+            try:
+                here = _scan_amount_cell(cells[opening], number)
+                close = _scan_amount_cell(cells[closing], number)
+            except (RecheckError, IndexError):
+                return
+            if here is not None and previous is not None and here.amount != previous.amount:
+                problems.add(
+                    path,
+                    number,
+                    "Opening %s does not equal the previous row's Closing %s" % (here.raw, previous.raw),
+                    "write %s" % previous.raw,
+                )
+            previous = close
+
+
+def _check_deadlines(ws: _Workspace, problems: _Problems, path: str, text: str, values: List[Value]) -> None:
+    fix = "compute it with refund_deadline and write the date with its tag, e.g. [C-YYYY-NN:%s]"
+    for index, line in enumerate(_split_lines(text)):
+        match = _DEADLINE_RE.fullmatch(line)
+        if match is None:
+            continue
+        number, label = index + 1, match.group(1)
+        field = _DEADLINE_FIELDS[label]
+        if not match.group(2).strip(" \t*_`"):
+            problems.add(path, number, "%s has no value" % label, fix % field)
+            continue
+        tags = list(_CALC_TRACE_RE.finditer(line))
+        if not tags:
+            problems.add(path, number, "%s has no calculation tag to a refund_deadline row" % label, fix % field)
+            continue
+        trace = Trace("calc", tags[0].group("ref"), tags[0].group("out"))
+        row, error = ws.row(trace.ref)
+        if row is not None and row.status != "current":
+            row, error = None, "%s is %s" % (trace.ref, row.status)
+        if row is None or row.function != "refund_deadline":
+            reason = error or "%s is not a refund_deadline row" % trace.ref
+            problems.add(path, number, "%s cannot be checked: %s" % (label, reason), fix % field)
+            continue
+        expected = row.result.get(field) or ""
+        dates = [value for value in values if value.line == number and value.date is not None]
+        review = not expected or (field == "final_deadline" and row.result.get("status") != "computed")
+        if review:
+            if "needs review" not in line.lower() or dates:
+                problems.add(
+                    path,
+                    number,
+                    "%s: %s says the deadline needs review" % (label, trace.ref),
+                    "write 'needs review' with its tag instead of a date",
+                )
+        elif not any(value.date == expected for value in dates):
+            problems.add(
+                path,
+                number,
+                "%s must be %s from %s:%s" % (label, expected, trace.ref, field),
+                "write %s [%s:%s]" % (expected, trace.ref, field),
+            )
+
+
+def _check_file(ws: _Workspace, problems: _Problems, path: str) -> None:
+    bad = ws.path_problem(path)
+    if bad:
+        problems.add(path, 0, "path %s" % bad, "write only workspace-relative paths inside the workspace")
+        return
+    try:
+        text = ws.text(path)
+    except _Unreadable:
+        problems.add(path, 0, "file is not valid UTF-8 text", "write it as UTF-8")
+        return
+    sheet = _SHEET_PATH_RE.fullmatch(path)
+    if text is None:
+        if sheet:
+            problems.add(path, 0, "deleting a calculation sheet is blocked", "keep the file; calculation rows are append-only")
+        return
+    if sheet:
+        _check_sheet(ws, problems, path, sheet.group(1), text)
+    try:
+        values = scan_values(text)
+    except RecheckError as exc:
+        problems.error(path, exc)
+        return
+    for value in values:
+        _check_value(ws, problems, path, value)
+    _check_chain(problems, path, text)
+    if path.split("/")[-1] == "AMENDMENT_WINDOW.md":
+        _check_deadlines(ws, problems, path, text, values)
+
+
+def _cited_values(ws: _Workspace, paths: List[str], year: str) -> Dict[Tuple[_Key, str], Tuple[str, str, int]]:
+    """Every source-cited value the readiness list must cover: (key, ref) -> (shown value, path, line)."""
+    working = "03_TAX_YEARS/TY_%s/WORKING/" % year
+    required: Dict[Tuple[_Key, str], Tuple[str, str, int]] = {}
+    for path in paths:
+        if not (path.startswith(working) or path.startswith("04_LONG_TERM_RECORDS/")):
+            continue
+        try:
+            values = scan_values(ws.text(path) or "")
+        except (RecheckError, _Unreadable):
+            continue  # already reported by the full recheck
+        for value in values:
+            if value.trace is not None and value.trace.kind == "source":
+                required.setdefault((_value_key(value), value.trace.ref), (value.raw, path, value.line))
+    rows, _ = ws.sheet(year)
+    for row in rows or []:
+        if row.status != "current":
+            continue
+        for key, trace in sorted(row.sources.items()):
+            typed = _string_key(_lookup(row.inputs, key))
+            if trace.kind == "source" and typed is not None:
+                shown = str(_lookup(row.inputs, key))
+                required.setdefault((typed, trace.ref), (shown, sheet_path(year), row.line))
+    return required
+
+
+def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, text: str) -> None:
+    paths = ws.all_writable()
+    for other in paths:
+        _check_file(ws, problems, other)
+    lines = _split_lines(text)
+    heading = next((i for i, line in enumerate(lines) if line.strip() == INPUTS_HEADING), None)
+    if heading is None:
+        ready = next(i for i, line in enumerate(lines) if line.strip() == READY_LINE)
+        problems.add(
+            path,
+            ready + 1,
+            "a READY checklist needs a '%s' section" % INPUTS_HEADING,
+            "add it, with a '- <value> [S: <source>]' line for every source-cited input",
+        )
+        return
+    listed = set()
+    for line in lines[heading + 1 :]:
+        if line.startswith("## "):
+            break
+        entry = line.strip()
+        if not entry.startswith("- "):
+            continue
+        try:
+            values = scan_values(entry)
+        except RecheckError:
+            continue  # already reported by the full recheck
+        for value in values:
+            if value.trace is not None and value.trace.kind == "source":
+                listed.add((_value_key(value), value.trace.ref))
+    for (key, ref), (shown, origin, line) in _cited_values(ws, paths, year).items():
+        if (key, ref) not in listed:
+            problems.add(
+                path,
+                heading + 1,
+                "%s [S: %s] (from %s:%d) is not under %s" % (shown, ref, origin, line, INPUTS_HEADING),
+                "add '- %s [S: %s]'" % (shown, ref),
+            )
+
+
+def check_workspace(root: Path, files: Dict[str, Optional[str]], changed: Set[str]) -> List[str]:
+    """Problems with the workspace as it would be after the change, one line each; [] when clean."""
+    ws = _Workspace(root, files)
+    problems = _Problems()
+    for path in sorted(changed):
+        bad = ws.path_problem(path)
+        if bad:
+            problems.add(path, 0, "path %s" % bad, "write only workspace-relative paths inside the workspace")
+        elif is_agent_writable(path):
+            _check_file(ws, problems, path)
+        elif _casing_variant(path):
+            problems.add(path, 0, "folder-name casing differs from the workspace layout", "use the exact folder names")
+    for path in sorted(changed):
+        checklist = _CHECKLIST_RE.fullmatch(path)
+        if checklist is None or ws.path_problem(path):
+            continue
+        try:
+            text = ws.text(path)
+        except _Unreadable:
+            continue  # reported above
+        if text is not None and any(line.strip() == READY_LINE for line in _split_lines(text)):
+            _check_readiness(ws, problems, path, checklist.group(1), text)
+    return problems.lines()
