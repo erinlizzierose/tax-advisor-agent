@@ -130,6 +130,60 @@ def test_scan_amount_cell_must_hold_one_amount():
         scan_values(LEDGER_HEADER + "| 2024 | +500 (after RSU basis correction) | 0 | 0 | 0 |\n")
 
 
+def test_scan_escaped_pipe_keeps_amount_column():
+    values = scan_values("| Year | Note | Opening |\n|---|---|---|\n| 2024 | x \\| y | 1500 |\n")
+    assert [(v.amount, v.in_table_amount_column) for v in values] == [(Decimal("1500"), True)]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "| 2024 | x | y | 1500 |",
+        "| 2024 | n | 1,500 | 99 |",
+        "| 2024 | 1500 |",
+    ],
+)
+def test_scan_rejects_ragged_rows_in_amount_tables(row):
+    with pytest.raises(RecheckError, match="^3: table row has"):
+        scan_values("| Year | Note | Opening |\n|---|---|---|\n" + row + "\n")
+
+
+def test_scan_allows_ragged_rows_without_amount_columns():
+    assert scan_values("| Item | Note |\n|---|---|\n| a | b | c |\n") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Schedule D line 16 [S: TY_2024/Filing/1040.md]",
+        "tax year 2024 [S: a.md]",
+        "Form 8606 [S: a.md]",
+        "see §1211 [S: a.md]",
+        "**Box** 12 [S: a.md p.2]",
+        "pp. 4 [S: a.md]",
+    ],
+)
+def test_scan_skips_cited_locators(text):
+    assert scan_values(text) == []
+
+
+@pytest.mark.parametrize(
+    "text, ref",
+    [
+        ("1500 [S: a.md]", "a.md"),
+        ("line total 1500 [S: a.md]", "a.md"),
+        ("deadline 16 [S: a.md]", "a.md"),
+        ("line 16 [C-2024-01]", "C-2024-01"),
+        ("line 1500 [U: 2026-09-15]", "2026-09-15"),
+        ("line 1,500 [S: a.md]", "a.md"),
+    ],
+)
+def test_scan_keeps_traced_values_that_are_not_locators(text, ref):
+    values = scan_values(text)
+    assert len(values) == 1
+    assert values[0].trace.ref == ref
+
+
 def test_scan_skips_calc_sheet_json_cells():
     text = (
         CALC_HEADER

@@ -78,6 +78,12 @@ _TWO_DECIMALS_RE = re.compile(r"[0-9]+\.[0-9]{2}")
 _GAP_RE = re.compile(r"[*_` \t]*")
 _SEPARATOR_CELL_RE = re.compile(r":?-+:?")
 _LINE_SPLIT_RE = re.compile(r"\r?\n")
+_CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
+# A bare number cited to a source right after one of these words is a locator ("line 16"), not an amount.
+_LOCATOR_BEFORE_RE = re.compile(
+    r"(?:(?<![^\W_])(?:lines?|box|pp?\.|page|part|step|no\.|schedule|form|pub\.|year|ty)[*_` \t]+|§[*_` \t]*)$",
+    re.IGNORECASE,
+)
 
 _Span = Tuple[int, int, Trace]  # start, end (exclusive), trace
 
@@ -157,7 +163,10 @@ def _scan_prose(text: str, line: int, out: List[Value]) -> None:
         trace = _trace_after(masked, end, spans)
         bare = body.strip("()").lstrip("-\u2212")
         two_decimals = _TWO_DECIMALS_RE.fullmatch(bare) is not None and masked[end : end + 1] != "%"
-        if not (dollar or "," in body or two_decimals or trace):
+        money_form = bool(dollar) or "," in body or two_decimals
+        if not (money_form or trace):
+            continue
+        if not money_form and trace.kind == "source" and _LOCATOR_BEFORE_RE.search(masked, 0, start):
             continue
         try:
             amount = taxcalc_math.parse_amount(body)
@@ -198,9 +207,9 @@ def _cells(line: str) -> List[str]:
     text = line.strip()
     if text.startswith("|"):
         text = text[1:]
-    if text.endswith("|"):
+    if text.endswith("|") and not text.endswith("\\|"):
         text = text[:-1]
-    return text.split("|")
+    return _CELL_SPLIT_RE.split(text)
 
 
 def _is_separator(line: str) -> bool:
@@ -227,6 +236,7 @@ def scan_values(text: str) -> List[Value]:
     out: List[Value] = []
     amount_columns: Optional[set] = None
     skipped: set = set()
+    width = 0
     index = 0
     while index < len(lines):
         line, number = lines[index], index + 1
@@ -234,6 +244,7 @@ def scan_values(text: str) -> List[Value]:
             amount_columns, skipped = None, set()
         if amount_columns is None and _is_row(line) and index + 1 < len(lines) and _is_separator(lines[index + 1]):
             header = _cells(line)
+            width = len(header)
             amount_columns = {i for i, cell in enumerate(header) if _header_key(cell) in _AMOUNT_KEYS}
             skipped = set(_CALC_SKIPPED) if _is_calc_header(header) else set()
             _scan_prose(line, number, out)
@@ -242,7 +253,10 @@ def scan_values(text: str) -> List[Value]:
         if amount_columns is None:
             _scan_prose(line, number, out)
         else:
-            for i, cell in enumerate(_cells(line)):
+            cells = _cells(line)
+            if (amount_columns or skipped) and len(cells) != width:
+                raise RecheckError("%d: table row has %d cells, header has %d" % (number, len(cells), width))
+            for i, cell in enumerate(cells):
                 if i in skipped:
                     continue
                 if i in amount_columns:
