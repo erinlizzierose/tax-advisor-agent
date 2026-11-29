@@ -305,15 +305,15 @@ def _deadline(filing, due, payments=(), holidays=(), flags=()):
 def test_deadline_sample_household():
     result = _deadline(
         "2023-10-12",
-        "2023-04-18",
+        "2023-04-15",
         [{"date": "2023-01-15", "kind": "withholding"}],
         [{"date": "2026-10-12", "name": "Columbus Day"}],
     )
     assert result == {
         "deemed_filing_date": "2023-10-12",
         "three_year_date": "2026-10-12",
-        "latest_deemed_payment": "2023-04-18",
-        "two_year_date": "2025-04-18",
+        "latest_deemed_payment": "2023-04-15",
+        "two_year_date": "2025-04-15",
         "unadjusted_deadline": "2026-10-12",
         "final_deadline": "2026-10-13",
         "status": "computed",
@@ -321,10 +321,11 @@ def test_deadline_sample_household():
 
 
 def test_deadline_early_return_6513a():
-    result = _deadline("2023-02-01", "2023-04-18")
-    assert result["deemed_filing_date"] == "2023-04-18"
-    assert result["unadjusted_deadline"] == "2026-04-18"
-    assert result["final_deadline"] == "2026-04-20"
+    result = _deadline("2023-02-01", "2023-04-15")
+    assert result["deemed_filing_date"] == "2023-04-15"
+    assert result["three_year_date"] == "2026-04-15"
+    assert result["unadjusted_deadline"] == "2026-04-15"
+    assert result["final_deadline"] == "2026-04-15"
     assert result["latest_deemed_payment"] == ""
     assert result["two_year_date"] == ""
     assert result["status"] == "computed"
@@ -332,7 +333,7 @@ def test_deadline_early_return_6513a():
 
 def test_deadline_two_year_rule_wins():
     result = _deadline(
-        "2023-03-01", "2023-04-18", [{"date": "2025-06-02", "kind": "estimated"}]
+        "2023-03-01", "2023-04-15", [{"date": "2025-06-02", "kind": "estimated"}]
     )
     assert result["two_year_date"] == "2027-06-02"
     assert result["unadjusted_deadline"] == "2027-06-02"
@@ -342,7 +343,7 @@ def test_deadline_two_year_rule_wins():
 def test_deadline_latest_payment_is_used():
     result = _deadline(
         "2023-03-01",
-        "2023-04-18",
+        "2023-04-15",
         [
             {"date": "2025-01-10", "kind": "other"},
             {"date": "2025-06-02", "kind": "other"},
@@ -353,30 +354,46 @@ def test_deadline_latest_payment_is_used():
 
 
 def test_deadline_holiday_after_weekend():
+    # Filed late (after the due date), so deemed filing 2023-04-18 gives a Saturday
+    # three-year date (2026-04-18); the Monday after is a listed holiday
     result = _deadline(
-        "2023-02-01", "2023-04-18", [], [{"date": "2026-04-20", "name": "Observance"}]
+        "2023-04-18", "2023-04-15", [], [{"date": "2026-04-20", "name": "Observance"}]
     )
     assert result["unadjusted_deadline"] == "2026-04-18"
     assert result["final_deadline"] == "2026-04-21"
 
 
+def test_deadline_weekend_without_holiday():
+    result = _deadline("2023-04-18", "2023-04-15")
+    assert result["unadjusted_deadline"] == "2026-04-18"
+    assert result["final_deadline"] == "2026-04-20"
+
+
 def test_deadline_flags_need_review():
-    result = _deadline("2023-02-01", "2023-04-18", flags=["timely_mailing"])
+    result = _deadline("2023-02-01", "2023-04-15", flags=["timely_mailing"])
     assert result["status"] == "needs_review"
     assert result["final_deadline"] == ""
-    assert result["unadjusted_deadline"] == "2026-04-18"
+    assert result["unadjusted_deadline"] == "2026-04-15"
 
 
 def test_deadline_feb29_needs_review():
-    result = _deadline("2024-02-29", "2024-02-01")
+    result = _deadline("2024-02-29", "2023-04-15")
     assert result["status"] == "needs_review"
     assert result["deemed_filing_date"] == "2024-02-29"
     assert result["three_year_date"] == ""
     assert result["final_deadline"] == ""
 
 
+def test_deadline_rejects_non_statutory_due_date():
+    with pytest.raises(CalcError, match="statutory due date"):
+        _deadline("2023-02-01", "2023-04-18")
+    with pytest.raises(CalcError, match="statutory due date"):
+        _deadline("2023-02-01", "2023-10-16")
+    assert _deadline("2023-02-01", "2023-04-15")["status"] == "computed"
+
+
 def test_deadline_rejects_bad_input():
-    good = ("2023-02-01", "2023-04-18")
+    good = ("2023-02-01", "2023-04-15")
     with pytest.raises(CalcError, match="filing_date"):
         _deadline("2023-13-01", good[1])
     with pytest.raises(CalcError, match="due_date"):

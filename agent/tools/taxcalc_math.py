@@ -32,6 +32,7 @@ PAYMENT_KINDS = ("withholding", "estimated", "other")
 REVIEW_FLAGS = ("timely_mailing", "disaster_postponement", "disability")
 FILING_YEARS = 3
 PAYMENT_YEARS = 2
+STATUTORY_DUE_DAY = 15
 SATURDAY = 5
 SUNDAY = 6
 
@@ -303,8 +304,15 @@ def refund_deadline(
     holidays: List[Dict[str, str]],
     flags: List[str],
 ) -> Dict[str, str]:
+    # due_date is the statutory last day, never the 7503-shifted or extended one:
+    # 6513(a), 6513(b)(1) and Rev. Rul. 2003-41 (Situation 1)
     filed = _named_date("filing_date", filing_date)
     due = _named_date("due_date", due_date)
+    if due.day != STATUTORY_DUE_DAY:
+        raise CalcError(
+            "due_date must be the statutory due date (the 15th day of the fourth month), "
+            "without extension and not moved by \u00a77503"
+        )
 
     deemed_payments = []
     for index, item in enumerate(_dict_items("payments", payments, {"date", "kind"})):
