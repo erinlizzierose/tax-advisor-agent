@@ -148,3 +148,73 @@ def _checked_result(result: Decimal) -> str:
     except CalcError:
         raise CalcError("result out of range: %s" % text[:40])
     return text
+
+
+def _named_amount(name: str, value: object, non_negative: bool = False) -> Decimal:
+    try:
+        amount = parse_amount(value)
+    except CalcError as exc:
+        raise CalcError("%s: %s" % (name, exc))
+    if non_negative and amount < 0:
+        raise CalcError("%s must be >= 0" % name)
+    return amount
+
+
+def capital_loss_carryover(
+    taxable_income: str,
+    st_net_before_carryover: str,
+    lt_net_before_carryover: str,
+    st_carryover_in: str,
+    lt_carryover_in: str,
+    limit: str,
+) -> Dict[str, str]:
+    income = _named_amount("taxable_income", taxable_income)
+    st_net = _named_amount("st_net_before_carryover", st_net_before_carryover)
+    lt_net = _named_amount("lt_net_before_carryover", lt_net_before_carryover)
+    st_in = _named_amount("st_carryover_in", st_carryover_in, non_negative=True)
+    lt_in = _named_amount("lt_carryover_in", lt_carryover_in, non_negative=True)
+    cap = _named_amount("limit", limit, non_negative=True)
+    zero = Decimal(0)
+
+    with localcontext() as ctx:
+        ctx.prec = WORKING_PRECISION
+        ctx.traps[Inexact] = True
+        try:
+            # Schedule D line 7: net short-term gain or loss, including the carryover in
+            line7 = st_net - st_in
+            # Schedule D line 15: net long-term gain or loss, including the carryover in
+            line15 = lt_net - lt_in
+            # Schedule D line 16: combined net gain or loss
+            line16 = line7 + line15
+            # Schedule D line 21: allowed loss deduction, capped at the limit
+            deduction = min(cap, -line16) if line16 < 0 else zero
+            # Worksheet line 1: taxable income (may be negative)
+            # Worksheet line 2: the Schedule D line 21 deduction
+            w2 = deduction
+            # Worksheet line 3: taxable income plus the deduction, not below zero
+            w3 = max(zero, income + w2)
+            # Worksheet line 4: the smaller of line 2 or line 3
+            w4 = min(w2, w3)
+            # Worksheet line 5: short-term loss, as a positive amount
+            w5 = -line7 if line7 < 0 else zero
+            # Worksheet line 6: long-term gain, not below zero
+            w6 = max(zero, line15)
+            # Worksheet line 8: short-term carryover out
+            w8 = max(zero, w5 - (w4 + w6))
+            # Worksheet line 9: long-term loss, as a positive amount
+            w9 = -line15 if line15 < 0 else zero
+            # Worksheet line 10: short-term gain, not below zero
+            w10 = max(zero, line7)
+            # Worksheet line 11: line 4 less line 5, not below zero
+            w11 = max(zero, w4 - w5)
+            # Worksheet line 13: long-term carryover out
+            w13 = max(zero, w9 - (w10 + w11))
+            total = w8 + w13
+        except DecimalException as exc:
+            raise CalcError("arithmetic failed: %s" % type(exc).__name__)
+    return {
+        "deduction_used": _checked_result(deduction),
+        "st_carryover_out": _checked_result(w8),
+        "lt_carryover_out": _checked_result(w13),
+        "total_carryover_out": _checked_result(total),
+    }

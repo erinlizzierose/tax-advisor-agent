@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 import taxcalc_math
-from taxcalc_math import CalcError, arithmetic, parse_amount
+from taxcalc_math import CalcError, arithmetic, capital_loss_carryover, parse_amount
 
 ALLOWED_IMPORTS = {"decimal", "json", "re", "datetime", "sys", "typing", "__future__"}
 FORBIDDEN_NAMES = {"open", "socket", "subprocess", "os"}
@@ -193,3 +193,66 @@ def test_no_hardcoded_limits():
     source = Path(taxcalc_math.__file__).read_text(encoding="utf-8")
     assert "3000" not in source
     assert "1500" not in source
+
+
+def _clc(*args):
+    return capital_loss_carryover(*args)
+
+
+def test_clc_gain_absorbs_carryover():
+    assert _clc("150000", "0", "500", "0", "2000", "3000") == {
+        "deduction_used": "1500",
+        "st_carryover_out": "0",
+        "lt_carryover_out": "0",
+        "total_carryover_out": "0",
+    }
+
+
+def test_clc_plain_lt_loss():
+    assert _clc("100000", "0", "-10000", "0", "0", "3000") == {
+        "deduction_used": "3000",
+        "st_carryover_out": "0",
+        "lt_carryover_out": "7000",
+        "total_carryover_out": "7000",
+    }
+
+
+def test_clc_negative_taxable_income():
+    assert _clc("-2000", "0", "-10000", "0", "0", "3000") == {
+        "deduction_used": "3000",
+        "st_carryover_out": "0",
+        "lt_carryover_out": "9000",
+        "total_carryover_out": "9000",
+    }
+
+
+def test_clc_st_loss_lt_gain():
+    assert _clc("50000", "-4000", "1000", "0", "0", "3000") == {
+        "deduction_used": "3000",
+        "st_carryover_out": "0",
+        "lt_carryover_out": "0",
+        "total_carryover_out": "0",
+    }
+
+
+def test_clc_both_losses():
+    assert _clc("80000", "-6000", "-2000", "0", "0", "3000") == {
+        "deduction_used": "3000",
+        "st_carryover_out": "3000",
+        "lt_carryover_out": "2000",
+        "total_carryover_out": "5000",
+    }
+
+
+def test_clc_separate_return_limit():
+    assert _clc("80000", "0", "-5000", "0", "0", "1500") == {
+        "deduction_used": "1500",
+        "st_carryover_out": "0",
+        "lt_carryover_out": "3500",
+        "total_carryover_out": "3500",
+    }
+
+
+def test_clc_rejects_negative_carryover_in():
+    with pytest.raises(CalcError, match="lt_carryover_in"):
+        _clc("100000", "0", "0", "0", "-1", "3000")
