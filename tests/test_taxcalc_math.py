@@ -1,0 +1,159 @@
+import ast
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+import taxcalc_math
+from taxcalc_math import CalcError, arithmetic, parse_amount
+
+ALLOWED_IMPORTS = {"decimal", "json", "re", "datetime", "sys", "typing", "__future__"}
+FORBIDDEN_NAMES = {"open", "socket", "subprocess", "os"}
+
+
+def test_parse_amount_forms():
+    assert parse_amount("1,500") == Decimal("1500")
+    assert parse_amount("-1,000") == Decimal("-1000")
+    assert parse_amount("\u22121,000") == Decimal("-1000")
+    assert parse_amount("(1,000)") == Decimal("-1000")
+    assert parse_amount("0.75") == Decimal("0.75")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        1500,
+        1500.0,
+        True,
+        None,
+        "15,00",
+        "1.5k",
+        "$1,500",
+        "1e5",
+        "1" * 16,
+        "0.1234567",
+        "",
+        "1" * 33,
+        "0." + "1" * 31,
+        "+5",
+        " 5",
+        "5 ",
+        "5\n",
+        ".5",
+        "5.",
+        "1,50",
+        ",500",
+        "-(5)",
+        "(5",
+        "\u0665",
+    ],
+)
+def test_parse_amount_rejects(value):
+    with pytest.raises(CalcError):
+        parse_amount(value)
+
+
+def test_parse_amount_limits_accepted():
+    assert parse_amount("9" * 15) == Decimal("9" * 15)
+    assert parse_amount("0.123456") == Decimal("0.123456")
+
+
+def test_arithmetic_exact():
+    assert arithmetic("add", ["1500.25", "0.75"]) == {"result": "1501.00"}
+    assert arithmetic("subtract", ["2000", "500", "1500"]) == {"result": "0"}
+    assert arithmetic("multiply", ["1.5", "2"]) == {"result": "3.0"}
+    assert arithmetic("add", ["0.1", "0.2"]) == {"result": "0.3"}
+
+
+def test_arithmetic_never_exponent_or_negative_zero():
+    assert arithmetic("multiply", ["0.0001", "0.0001"]) == {"result": "0.00000001"}
+    assert arithmetic("subtract", ["1.00", "1.00"]) == {"result": "0.00"}
+    assert arithmetic("multiply", ["-1", "0"]) == {"result": "0"}
+
+
+def test_arithmetic_operand_counts_and_unknown_op():
+    with pytest.raises(CalcError):
+        arithmetic("subtract", ["1"])
+    with pytest.raises(CalcError):
+        arithmetic("add", [])
+    with pytest.raises(CalcError):
+        arithmetic("multiply", [])
+    with pytest.raises(CalcError):
+        arithmetic("power", ["1", "2"])
+    with pytest.raises(CalcError):
+        arithmetic("round", ["1", "2"], places=0, rounding="down")
+    with pytest.raises(CalcError):
+        arithmetic("add", "1,2")
+    with pytest.raises(CalcError):
+        arithmetic("add", [1, 2])
+
+
+def test_round_half_up():
+    assert arithmetic("round", ["2.50"], places=0, rounding="half_up") == {"result": "3"}
+    assert arithmetic("round", ["-2.50"], places=0, rounding="half_up") == {"result": "-3"}
+    assert arithmetic("round", ["2.99"], places=0, rounding="down") == {"result": "2"}
+    assert arithmetic("round", ["-2.99"], places=0, rounding="down") == {"result": "-2"}
+
+
+def test_divide_rounds():
+    assert arithmetic("divide", ["1", "3"], places=2, rounding="half_up") == {"result": "0.33"}
+    assert arithmetic("divide", ["2", "3"], places=2, rounding="down") == {"result": "0.66"}
+    assert arithmetic("divide", ["2", "3"], places=2, rounding="half_up") == {"result": "0.67"}
+    assert arithmetic("divide", ["1", "8"], places=2, rounding="half_up") == {"result": "0.13"}
+
+
+def test_divide_requires_rounding():
+    with pytest.raises(CalcError):
+        arithmetic("divide", ["1", "3"])
+    with pytest.raises(CalcError):
+        arithmetic("divide", ["1", "3"], places=2)
+    with pytest.raises(CalcError):
+        arithmetic("divide", ["1", "3"], rounding="down")
+    with pytest.raises(CalcError):
+        arithmetic("divide", ["1", "0"], places=2, rounding="down")
+    with pytest.raises(CalcError):
+        arithmetic("divide", ["1", "3", "2"], places=2, rounding="down")
+
+
+def test_round_requires_valid_places_and_rounding():
+    with pytest.raises(CalcError):
+        arithmetic("round", ["2.5"])
+    with pytest.raises(CalcError):
+        arithmetic("round", ["2.5"], places=0, rounding="half_even")
+    with pytest.raises(CalcError):
+        arithmetic("round", ["2.5"], places=-1, rounding="down")
+    with pytest.raises(CalcError):
+        arithmetic("round", ["2.5"], places=7, rounding="down")
+    with pytest.raises(CalcError):
+        arithmetic("divide", ["1", "3"], places=7, rounding="down")
+    assert arithmetic("round", ["2.5"], places=6, rounding="down") == {"result": "2.500000"}
+    with pytest.raises(CalcError):
+        arithmetic("round", ["2.5"], places=True, rounding="down")
+    with pytest.raises(CalcError):
+        arithmetic("round", ["2.5"], places="0", rounding="down")
+
+
+def _module_tree():
+    return ast.parse(Path(taxcalc_math.__file__).read_text(encoding="utf-8"))
+
+
+def test_module_is_pure():
+    imported = set()
+    names = set()
+    for node in ast.walk(_module_tree()):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+        elif isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+    assert imported <= ALLOWED_IMPORTS
+    assert not names & FORBIDDEN_NAMES
+
+
+def test_no_hardcoded_limits():
+    source = Path(taxcalc_math.__file__).read_text(encoding="utf-8")
+    assert "3000" not in source
+    assert "1500" not in source

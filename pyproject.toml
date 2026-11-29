@@ -5,7 +5,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [tool.pytest.ini_options]
-pythonpath = ["scripts", "agent/claude/hooks", "evals/harness", "evals"]
+pythonpath = ["scripts", "agent/claude/hooks", "evals/harness", "evals", "agent/tools"]
 testpaths = ["tests"]
 markers = [
     "opencode_probe: zero-cost check against the real opencode CLI (never reaches a model); deselect with -m 'not opencode_probe'",
