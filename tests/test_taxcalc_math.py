@@ -66,9 +66,45 @@ def test_arithmetic_exact():
 
 
 def test_arithmetic_never_exponent_or_negative_zero():
-    assert arithmetic("multiply", ["0.0001", "0.0001"]) == {"result": "0.00000001"}
+    assert arithmetic("multiply", ["0.001", "0.001"]) == {"result": "0.000001"}
     assert arithmetic("subtract", ["1.00", "1.00"]) == {"result": "0.00"}
     assert arithmetic("multiply", ["-1", "0"]) == {"result": "0"}
+
+
+def test_results_must_fit_amount_rules():
+    big = "9" * 15
+    with pytest.raises(CalcError, match="result out of range"):
+        arithmetic("multiply", [big, big])
+    with pytest.raises(CalcError, match="result out of range"):
+        arithmetic("add", [big, "1"])
+    with pytest.raises(CalcError, match="result out of range"):
+        arithmetic("subtract", ["-" + big, "1"])
+    with pytest.raises(CalcError, match="result out of range"):
+        arithmetic("round", [big + ".5"], places=0, rounding="half_up")
+    with pytest.raises(CalcError, match="result out of range"):
+        arithmetic("divide", [big, "0.000001"], places=2, rounding="down")
+    assert arithmetic("add", [big, "0"]) == {"result": big}
+
+
+def test_results_over_six_decimals_ask_for_explicit_rounding():
+    with pytest.raises(CalcError, match="round explicitly"):
+        arithmetic("multiply", ["0.0001", "0.0001"])
+    with pytest.raises(CalcError, match="round explicitly"):
+        arithmetic("multiply", ["0.0001", "0.0001", "100"])
+
+
+def test_multiply_never_rounds_silently():
+    big = "9" * 15
+    with pytest.raises(CalcError):
+        arithmetic("multiply", [big] * 7)
+    with pytest.raises(CalcError):
+        arithmetic("multiply", [big] * 50)
+
+
+def test_operand_cap():
+    assert arithmetic("add", ["1"] * 50) == {"result": "50"}
+    with pytest.raises(CalcError, match="at most 50"):
+        arithmetic("add", ["1"] * 51)
 
 
 def test_arithmetic_operand_counts_and_unknown_op():

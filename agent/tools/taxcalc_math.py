@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import re
-from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, DecimalException, localcontext
+from decimal import (
+    ROUND_DOWN,
+    ROUND_HALF_UP,
+    Decimal,
+    DecimalException,
+    Inexact,
+    localcontext,
+)
 from typing import Dict, List, Optional
 
 MAX_AMOUNT_CHARS = 32
 MAX_INTEGER_DIGITS = 15
 MAX_DECIMAL_PLACES = 6
 WORKING_PRECISION = 100
+MAX_OPERANDS = 50
+EXACT_OPS = ("add", "subtract", "multiply")
 
 ROUNDING_MODES = {"half_up": ROUND_HALF_UP, "down": ROUND_DOWN}
 
@@ -77,11 +86,15 @@ def arithmetic(
         raise CalcError("op must be a string")
     if not isinstance(operands, list):
         raise CalcError("operands must be a list of amount strings")
+    if len(operands) > MAX_OPERANDS:
+        raise CalcError("at most %d operands are allowed" % MAX_OPERANDS)
     values = [parse_amount(item) for item in operands]
     count = len(values)
 
     with localcontext() as ctx:
         ctx.prec = WORKING_PRECISION
+        if op in EXACT_OPS:
+            ctx.traps[Inexact] = True
         try:
             if op == "add":
                 if count < 1:
@@ -119,4 +132,19 @@ def arithmetic(
                 raise CalcError("unknown op: %r" % op)
         except DecimalException as exc:
             raise CalcError("arithmetic failed: %s" % type(exc).__name__)
-    return {"result": format_amount(result)}
+    return {"result": _checked_result(result)}
+
+
+def _checked_result(result: Decimal) -> str:
+    text = format_amount(result)
+    exponent = result.as_tuple().exponent
+    if isinstance(exponent, int) and exponent < -MAX_DECIMAL_PLACES:
+        raise CalcError(
+            "result has more than %d decimal places; round explicitly: %s"
+            % (MAX_DECIMAL_PLACES, text[:40])
+        )
+    try:
+        parse_amount(text)
+    except CalcError:
+        raise CalcError("result out of range: %s" % text[:40])
+    return text
