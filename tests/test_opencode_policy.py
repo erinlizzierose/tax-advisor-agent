@@ -114,7 +114,10 @@ TABLE = (
 
 @pytest.mark.parametrize(("path", "guard"), TABLE, ids=[p for p, _ in TABLE])
 def test_opencode_edit_matches_the_guard_policy(path, guard):
+    # A guard-allowed path is `ask` here: the recheck plugin upgrades a clean write to allow.
     expected = DIVERGENCES.get(path, guard)
+    if expected == "allow":
+        expected = "ask"
     assert edit_effect(path) == expected
 
 
@@ -123,7 +126,7 @@ def test_divergences_really_diverge_from_the_guard():
     for path, opencode in DIVERGENCES.items():
         guard_says = "allow" if path in ALLOWED or path in EXTRA_ALLOWED else "deny"
         assert opencode != guard_says, path
-        assert edit_effect(path) == opencode, path
+        assert edit_effect(path) == ("ask" if opencode == "allow" else opencode), path
 
 
 @pytest.mark.parametrize("path", ["opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md", ".mcp.json", ".opencode/agents/x.md", ".agents/x", ".git/x"])

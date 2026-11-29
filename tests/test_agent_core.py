@@ -406,18 +406,19 @@ def test_opencode_rules_order():
     edit = [(r["resource"], r["effect"]) for r in rules if r["action"] == "edit"]
     # R27 allow-list: exact-case allows, then the two-segment-year, nested-WORKING and
     # case-blind seed denies (`?` matches `/`, so `TY_????` alone would take `TY_a/bc/WORKING`).
+    # The six writable paths are `ask`: the recheck plugin upgrades a clean write to allow.
     assert edit == [
-        ("CURRENT_STATE.md", "allow"),
-        ("00_CONTROL/*", "allow"),
-        ("01_STRATEGY/*", "allow"),
-        ("02_RESEARCH/*", "allow"),
-        ("04_LONG_TERM_RECORDS/*", "allow"),
-        ("03_TAX_YEARS/TY_????/WORKING/?*", "allow"),
+        ("CURRENT_STATE.md", "ask"),
+        ("00_CONTROL/*", "ask"),
+        ("01_STRATEGY/*", "ask"),
+        ("02_RESEARCH/*", "ask"),
+        ("04_LONG_TERM_RECORDS/*", "ask"),
+        ("03_TAX_YEARS/TY_????/WORKING/?*", "ask"),
         ("03_TAX_YEARS/*/*/WORKING/*", "deny"),
         ("03_TAX_YEARS/TY_????/*/WORKING/*", "deny"),
         ("01_STRATEGY/????????_????.??", "deny"),
     ]
-    first_edit = rule_index(rules, "edit", "CURRENT_STATE.md", "allow")
+    first_edit = rule_index(rules, "edit", "CURRENT_STATE.md", "ask")
     assert first_edit > last_open
     assert [r for r in rules[first_edit:] if r["action"] != "edit"] == []
     assert {"action": "edit", "resource": "*", "effect": "allow"} not in rules
@@ -445,10 +446,22 @@ def test_opencode_webfetch_has_no_open_allow():
 def test_opencode_never_allows_shell_delegation_or_external_access():
     rules = opencode_rules()
     allowed = {r["action"] for r in rules if r["effect"] == "allow"}
-    assert allowed == {"read", "glob", "grep", "webfetch", "skill", "question", "edit"}
-    for action in ("shell", "subagent", "external_directory", "execute"):
+    assert allowed == {
+        "read", "glob", "grep", "webfetch", "skill", "question",
+        "taxcalc_arithmetic", "taxcalc_capital_loss_carryover",
+        "taxcalc_basis_rollforward", "taxcalc_refund_deadline",
+    }
+    for action in ("shell", "subagent", "external_directory", "execute", "edit"):
         assert action not in allowed
-    assert all(r["effect"] in {"allow", "deny"} for r in rules)  # no "ask": non-interactive safe
+    # `ask` is only for the six edit rules, which the recheck plugin upgrades. Spike result
+    # (OpenCode 2.1.4): with the plugin missing, an unattended run rejects an `ask` write
+    # ("cannot ask the user for permission") instead of writing it unchecked.
+    asked = [r for r in rules if r["effect"] == "ask"]
+    assert len(asked) == 6 and all(r["action"] == "edit" for r in asked)
+    assert all(r["effect"] in {"allow", "deny", "ask"} for r in rules)
+    calc = [r for r in rules if r["action"].startswith("taxcalc_")]
+    assert len(calc) == 4 and all(r["resource"] == "*" and r["effect"] == "allow" for r in calc)
+    assert all(not r["action"].startswith("mcp") for r in rules)
 
 
 # --- Claude Code config ----------------------------------------------------------

@@ -2,7 +2,15 @@
 #
 # Rules are ordered and the last match wins. `*` matches any characters including `/`; `?`
 # matches exactly one character. Start from deny-all, then allow only what the agent needs.
-# Nothing here allows shell, subagent, external_directory, execute, or MCP tools.
+# Nothing here allows shell, subagent, external_directory or execute. MCP is limited to the four
+# calculator tools of the `taxcalc` server (`taxcalc_<name>`, one exact allow each); every other
+# MCP tool stays under the deny-all.
+#
+# The six edit allows are `ask`, not `allow`: the installed recheck plugin
+# (.opencode/plugins/recheck.ts) runs the recheck on each pending write and upgrades a clean one
+# to allow, or denies it with the reason. If the plugin is missing, an unattended `opencode run`
+# cannot ask, so it rejects the write instead of writing it unchecked (verified on 2.1.4). The
+# denies stay denies; the plugin never sees them.
 #
 # Edits are an allow-list (ruling R27). OpenCode matches `edit` resources as workspace-relative
 # paths (verified on 2.1.4), case-sensitively outside Windows, so the allows are exact-case and
@@ -18,7 +26,7 @@
 # `opencode run` cannot answer that question, so it is cancelled and the run exits 1. Denying it
 # also keeps queries away from any third-party search service. The agent researches by fetching
 # the official hosts below directly, including their site-search pages. (`websearch: false` is
-# top-level config only and the installer writes no project opencode.json, hence a permission.)
+# top-level config only and the agent file carries permissions, hence a permission.)
 #
 # Web fetch is limited to exact https authority hosts, each listed twice: `https://<host>/*` for
 # any path and the bare `https://<host>` (the bare URL does not match the `/*` form). A wildcard
@@ -47,6 +55,18 @@ permissions:
     resource: "*"
     effect: allow
   - action: question
+    resource: "*"
+    effect: allow
+  - action: taxcalc_arithmetic
+    resource: "*"
+    effect: allow
+  - action: taxcalc_capital_loss_carryover
+    resource: "*"
+    effect: allow
+  - action: taxcalc_basis_rollforward
+    resource: "*"
+    effect: allow
+  - action: taxcalc_refund_deadline
     resource: "*"
     effect: allow
   - action: webfetch
@@ -177,22 +197,22 @@ permissions:
     effect: allow
   - action: edit
     resource: "CURRENT_STATE.md"
-    effect: allow
+    effect: ask
   - action: edit
     resource: "00_CONTROL/*"
-    effect: allow
+    effect: ask
   - action: edit
     resource: "01_STRATEGY/*"
-    effect: allow
+    effect: ask
   - action: edit
     resource: "02_RESEARCH/*"
-    effect: allow
+    effect: ask
   - action: edit
     resource: "04_LONG_TERM_RECORDS/*"
-    effect: allow
+    effect: ask
   - action: edit
     resource: "03_TAX_YEARS/TY_????/WORKING/?*"
-    effect: allow
+    effect: ask
   - action: edit
     resource: "03_TAX_YEARS/*/*/WORKING/*"
     effect: deny

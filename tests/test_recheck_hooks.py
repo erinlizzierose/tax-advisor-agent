@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -222,6 +223,77 @@ def test_recheck_hook_exception_blocks(ws):
     )
     result = run_hook(ws, "recheck_hook.py", write(ws / STATE, CLEAN), "pre")
     assert result.returncode == 2 and result.stderr.startswith(RECHECK_MARKER)
+
+
+# --- OpenCode plugin and MCP config (static: no node runtime needed) ---------------
+
+OPENCODE = ROOT / "agent" / "opencode"
+PLUGIN = OPENCODE / "plugins" / "recheck.ts"
+
+
+def plugin_text():
+    return PLUGIN.read_text(encoding="utf-8")
+
+
+def test_opencode_plugin_contract():
+    text = plugin_text()
+    assert "export default" in text
+    assert 'id: "tax-advisor-recheck"' in text
+    assert "async setup(ctx" in text
+    # Acts only for the tax-advisor agent, only on an `ask` edit.
+    assert 'event.agent !== "tax-advisor"' in text
+    assert 'event.action !== "edit"' in text
+    assert 'event.effect !== "ask"' in text
+    assert 'permission.hook("evaluate"' in text
+    assert 'tool.hook("execute.after"' in text
+    assert "execute.after" in text
+    assert '"completed"' in text
+    # How the recheck is run.
+    assert "spawnSync" in text
+    assert '"python3"' in text
+    assert ".tax-advisor/taxcalc_recheck.py" in text
+    assert "timeout: 20000" in text
+    assert "ctx.location.directory" in text
+    assert '"check"' in text and '"diff"' in text and '"delete"' in text
+    # Fail closed: a catch that denies, a marker the agent sees, and never a left-over ask.
+    assert "[tax-advisor-recheck] blocked:" in text
+    assert "recheck could not run; ask the user" in text
+    assert "fix these first:" in text
+    assert "no change details to check" in text
+    catches = re.findall(r"catch\b[^{]*\{([^}]*)\}", text)
+    assert catches and all('"deny"' in body for body in catches if "effect" in body)
+    assert '"allow"' in text and '"deny"' in text
+    # The patch-header pattern is the harness's PATCH_FILE.
+    assert r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$" in text
+    # No imports except node: modules.
+    specs = re.findall(r"^\s*import\b[^\n]*?from\s+[\"']([^\"']+)[\"']", text, re.M)
+    bare = re.findall(r"^\s*import\s+[\"']([^\"']+)[\"']", text, re.M)
+    assert specs and all(s.startswith("node:") for s in specs + bare)
+    assert "require(" not in text and "import(" not in text
+
+
+def test_opencode_plugin_pattern_matches_the_harness():
+    harness = (ROOT / "evals" / "harness" / "events.py").read_text(encoding="utf-8")
+    assert r'PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)' in harness
+    assert r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$" in plugin_text()
+
+
+def test_opencode_json_mcp():
+    config = json.loads((OPENCODE / "opencode.json").read_text(encoding="utf-8"))
+    assert config == {
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": {
+            "servers": {
+                "taxcalc": {
+                    "type": "local",
+                    "command": ["python3", ".tax-advisor/taxcalc_server.py"],
+                    "codemode": False,
+                }
+            }
+        },
+    }
+    assert config["mcp"]["servers"]["taxcalc"]["codemode"] is False
+    assert list(config["mcp"]["servers"]) == ["taxcalc"]
 
 
 def test_hooks_have_python38_guard():

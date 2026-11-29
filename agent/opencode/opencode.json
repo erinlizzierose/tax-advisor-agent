@@ -1,0 +1,12 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "taxcalc": {
+        "type": "local",
+        "command": ["python3", ".tax-advisor/taxcalc_server.py"],
+        "codemode": false
+      }
+    }
+  }
+}
