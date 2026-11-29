@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from decimal import (
     ROUND_DOWN,
     ROUND_HALF_UP,
@@ -11,7 +12,7 @@ from decimal import (
     Inexact,
     localcontext,
 )
-from typing import Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 MAX_AMOUNT_CHARS = 32
 MAX_INTEGER_DIGITS = 15
@@ -26,6 +27,13 @@ _AMOUNT_RE = re.compile(
     r"(?P<int>[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.(?P<frac>[0-9]{1,%d}))?" % MAX_DECIMAL_PLACES
 )
 _MINUS_SIGNS = ("-", "\u2212")
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+PAYMENT_KINDS = ("withholding", "estimated", "other")
+REVIEW_FLAGS = ("timely_mailing", "disaster_postponement", "disability")
+FILING_YEARS = 3
+PAYMENT_YEARS = 2
+SATURDAY = 5
+SUNDAY = 6
 
 
 class CalcError(ValueError):
@@ -218,3 +226,158 @@ def capital_loss_carryover(
         "lt_carryover_out": _checked_result(w13),
         "total_carryover_out": _checked_result(total),
     }
+
+
+def _basis_items(name: str, items: object) -> List[Any]:
+    if not isinstance(items, list):
+        raise CalcError("%s must be a list of {label, amount} items" % name)
+    parsed = []
+    for index, item in enumerate(items):
+        where = "%s[%d]" % (name, index)
+        if not isinstance(item, dict) or set(item) != {"label", "amount"}:
+            raise CalcError("%s must be an object with label and amount" % where)
+        label = item["label"]
+        if not isinstance(label, str) or not label:
+            raise CalcError("%s.label must be a non-empty string" % where)
+        parsed.append((label, _named_amount("%s '%s'" % (where, label), item["amount"], True)))
+    return parsed
+
+
+def basis_rollforward(
+    opening: str, additions: List[Dict[str, str]], reductions: List[Dict[str, str]]
+) -> Dict[str, str]:
+    running = _named_amount("opening", opening, non_negative=True)
+    add_items = _basis_items("additions", additions)
+    reduce_items = _basis_items("reductions", reductions)
+
+    with localcontext() as ctx:
+        ctx.prec = WORKING_PRECISION
+        ctx.traps[Inexact] = True
+        try:
+            for _label, amount in add_items:
+                running = running + amount
+            for label, amount in reduce_items:
+                running = running - amount
+                if running < 0:
+                    raise CalcError(
+                        "basis below zero by %s at reduction '%s'"
+                        % (format_amount(-running), label)
+                    )
+        except DecimalException as exc:
+            raise CalcError("arithmetic failed: %s" % type(exc).__name__)
+    return {"closing": _checked_result(running)}
+
+
+def _named_date(name: str, value: object) -> date:
+    if not isinstance(value, str) or _DATE_RE.fullmatch(value) is None:
+        raise CalcError("%s must be a calendar date in ISO form" % name)
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise CalcError("%s is not a real calendar date" % name)
+
+
+def _dict_items(name: str, items: object, keys: set) -> List[Dict[str, Any]]:
+    if not isinstance(items, list):
+        raise CalcError("%s must be a list" % name)
+    for index, item in enumerate(items):
+        if not isinstance(item, dict) or set(item) != keys:
+            raise CalcError("%s[%d] must be an object with: %s" % (name, index, ", ".join(sorted(keys))))
+    return items
+
+
+def _anniversary(start: date, years: int) -> Optional[date]:
+    # A 29 February start has no certain anniversary; the caller routes it to review
+    if start.month == 2 and start.day == 29:
+        return None
+    try:
+        return start.replace(year=start.year + years)
+    except ValueError:
+        raise CalcError("anniversary is out of the supported date range")
+
+
+def refund_deadline(
+    filing_date: str,
+    due_date: str,
+    payments: List[Dict[str, str]],
+    holidays: List[Dict[str, str]],
+    flags: List[str],
+) -> Dict[str, str]:
+    filed = _named_date("filing_date", filing_date)
+    due = _named_date("due_date", due_date)
+
+    deemed_payments = []
+    for index, item in enumerate(_dict_items("payments", payments, {"date", "kind"})):
+        paid = _named_date("payments[%d].date" % index, item["date"])
+        if item["kind"] not in PAYMENT_KINDS:
+            raise CalcError("payments[%d].kind must be one of: %s" % (index, ", ".join(PAYMENT_KINDS)))
+        deemed_payments.append(max(paid, due))
+
+    holiday_dates = set()
+    for index, item in enumerate(_dict_items("holidays", holidays, {"date", "name"})):
+        holiday_dates.add(_named_date("holidays[%d].date" % index, item["date"]))
+        if not isinstance(item["name"], str) or not item["name"]:
+            raise CalcError("holidays[%d].name must be a non-empty string" % index)
+
+    if not isinstance(flags, list):
+        raise CalcError("flags must be a list")
+    for flag in flags:
+        if not isinstance(flag, str) or flag not in REVIEW_FLAGS:
+            raise CalcError("flags entries must be among: %s" % ", ".join(REVIEW_FLAGS))
+
+    needs_review = bool(flags)
+    deemed_filing = max(filed, due)
+    three_year = _anniversary(deemed_filing, FILING_YEARS)
+    latest_payment = max(deemed_payments) if deemed_payments else None
+    two_year = _anniversary(latest_payment, PAYMENT_YEARS) if latest_payment else None
+
+    candidates = [three_year]
+    if latest_payment is not None:
+        candidates.append(two_year)
+    unadjusted = None if None in candidates else max(candidates)
+    if unadjusted is None:
+        needs_review = True
+
+    final = None
+    if unadjusted is not None and not needs_review:
+        final = unadjusted
+        try:
+            while final.weekday() in (SATURDAY, SUNDAY) or final in holiday_dates:
+                final = final + timedelta(days=1)
+        except OverflowError:
+            raise CalcError("deadline is out of the supported date range")
+
+    def iso(value: Optional[date]) -> str:
+        return value.isoformat() if value is not None else ""
+
+    return {
+        "deemed_filing_date": iso(deemed_filing),
+        "three_year_date": iso(three_year),
+        "latest_deemed_payment": iso(latest_payment),
+        "two_year_date": iso(two_year),
+        "unadjusted_deadline": iso(unadjusted),
+        "final_deadline": iso(final),
+        "status": "needs_review" if needs_review else "computed",
+    }
+
+
+FUNCTIONS: Dict[str, Callable[..., Dict[str, str]]] = {
+    "arithmetic": arithmetic,
+    "capital_loss_carryover": capital_loss_carryover,
+    "basis_rollforward": basis_rollforward,
+    "refund_deadline": refund_deadline,
+}
+
+INPUT_SOURCE_KEYS: Dict[str, List[str]] = {
+    "arithmetic": ["operands[*]"],
+    "capital_loss_carryover": [
+        "taxable_income",
+        "st_net_before_carryover",
+        "lt_net_before_carryover",
+        "st_carryover_in",
+        "lt_carryover_in",
+        "limit",
+    ],
+    "basis_rollforward": ["opening", "additions[*].amount", "reductions[*].amount"],
+    "refund_deadline": ["filing_date", "due_date", "payments[*].date", "holidays[*].date"],
+}

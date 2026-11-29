@@ -1,4 +1,5 @@
 import ast
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -256,3 +257,176 @@ def test_clc_separate_return_limit():
 def test_clc_rejects_negative_carryover_in():
     with pytest.raises(CalcError, match="lt_carryover_in"):
         _clc("100000", "0", "0", "0", "-1", "3000")
+
+
+def test_basis_rollforward():
+    result = taxcalc_math.basis_rollforward(
+        "400000", [{"label": "closing costs", "amount": "1700"}], []
+    )
+    assert result == {"closing": "401700"}
+
+
+def test_basis_additions_first_then_reductions():
+    result = taxcalc_math.basis_rollforward(
+        "1000",
+        [{"label": "improvement", "amount": "500"}],
+        [{"label": "depreciation", "amount": "1200"}, {"label": "casualty", "amount": "300"}],
+    )
+    assert result == {"closing": "0"}
+
+
+def test_basis_below_zero():
+    with pytest.raises(CalcError, match="500") as info:
+        taxcalc_math.basis_rollforward("1000", [], [{"label": "depreciation", "amount": "1500"}])
+    assert str(info.value) == "basis below zero by 500 at reduction 'depreciation'"
+
+
+def test_basis_rejects_bad_items():
+    with pytest.raises(CalcError, match="repairs"):
+        taxcalc_math.basis_rollforward("10", [{"label": "repairs", "amount": "-1"}], [])
+    with pytest.raises(CalcError):
+        taxcalc_math.basis_rollforward("10", [{"label": "", "amount": "1"}], [])
+    with pytest.raises(CalcError):
+        taxcalc_math.basis_rollforward("10", [{"amount": "1"}], [])
+    with pytest.raises(CalcError):
+        taxcalc_math.basis_rollforward("10", {"label": "x", "amount": "1"}, [])
+    with pytest.raises(CalcError):
+        taxcalc_math.basis_rollforward("10", [], [{"label": "x", "amount": 1}])
+    with pytest.raises(CalcError, match="opening"):
+        taxcalc_math.basis_rollforward("-5", [], [])
+
+
+def _deadline(filing, due, payments=(), holidays=(), flags=()):
+    return taxcalc_math.refund_deadline(
+        filing, due, list(payments), list(holidays), list(flags)
+    )
+
+
+def test_deadline_sample_household():
+    result = _deadline(
+        "2023-10-12",
+        "2023-04-18",
+        [{"date": "2023-01-15", "kind": "withholding"}],
+        [{"date": "2026-10-12", "name": "Columbus Day"}],
+    )
+    assert result == {
+        "deemed_filing_date": "2023-10-12",
+        "three_year_date": "2026-10-12",
+        "latest_deemed_payment": "2023-04-18",
+        "two_year_date": "2025-04-18",
+        "unadjusted_deadline": "2026-10-12",
+        "final_deadline": "2026-10-13",
+        "status": "computed",
+    }
+
+
+def test_deadline_early_return_6513a():
+    result = _deadline("2023-02-01", "2023-04-18")
+    assert result["deemed_filing_date"] == "2023-04-18"
+    assert result["unadjusted_deadline"] == "2026-04-18"
+    assert result["final_deadline"] == "2026-04-20"
+    assert result["latest_deemed_payment"] == ""
+    assert result["two_year_date"] == ""
+    assert result["status"] == "computed"
+
+
+def test_deadline_two_year_rule_wins():
+    result = _deadline(
+        "2023-03-01", "2023-04-18", [{"date": "2025-06-02", "kind": "estimated"}]
+    )
+    assert result["two_year_date"] == "2027-06-02"
+    assert result["unadjusted_deadline"] == "2027-06-02"
+    assert result["final_deadline"] == "2027-06-02"
+
+
+def test_deadline_latest_payment_is_used():
+    result = _deadline(
+        "2023-03-01",
+        "2023-04-18",
+        [
+            {"date": "2025-01-10", "kind": "other"},
+            {"date": "2025-06-02", "kind": "other"},
+            {"date": "2023-02-01", "kind": "withholding"},
+        ],
+    )
+    assert result["latest_deemed_payment"] == "2025-06-02"
+
+
+def test_deadline_holiday_after_weekend():
+    result = _deadline(
+        "2023-02-01", "2023-04-18", [], [{"date": "2026-04-20", "name": "Observance"}]
+    )
+    assert result["unadjusted_deadline"] == "2026-04-18"
+    assert result["final_deadline"] == "2026-04-21"
+
+
+def test_deadline_flags_need_review():
+    result = _deadline("2023-02-01", "2023-04-18", flags=["timely_mailing"])
+    assert result["status"] == "needs_review"
+    assert result["final_deadline"] == ""
+    assert result["unadjusted_deadline"] == "2026-04-18"
+
+
+def test_deadline_feb29_needs_review():
+    result = _deadline("2024-02-29", "2024-02-01")
+    assert result["status"] == "needs_review"
+    assert result["deemed_filing_date"] == "2024-02-29"
+    assert result["three_year_date"] == ""
+    assert result["final_deadline"] == ""
+
+
+def test_deadline_rejects_bad_input():
+    good = ("2023-02-01", "2023-04-18")
+    with pytest.raises(CalcError, match="filing_date"):
+        _deadline("2023-13-01", good[1])
+    with pytest.raises(CalcError, match="due_date"):
+        _deadline(good[0], "2023-02-30")
+    with pytest.raises(CalcError, match="filing_date"):
+        _deadline("2023-2-1", good[1])
+    with pytest.raises(CalcError, match="filing_date"):
+        _deadline(20230201, good[1])
+    with pytest.raises(CalcError, match="payments"):
+        _deadline(*good, payments=[{"date": "2023-01-15", "kind": "gift"}])
+    with pytest.raises(CalcError, match="payments"):
+        _deadline(*good, payments=[{"date": "bad", "kind": "other"}])
+    with pytest.raises(CalcError, match="holidays"):
+        _deadline(*good, holidays=[{"date": "2026-10-12", "name": ""}])
+    with pytest.raises(CalcError, match="holidays"):
+        _deadline(*good, holidays=[{"date": "2026-10-32", "name": "x"}])
+    with pytest.raises(CalcError, match="flags"):
+        _deadline(*good, flags=["made_up"])
+    with pytest.raises(CalcError, match="flags"):
+        _deadline(*good, flags="timely_mailing")
+    with pytest.raises(CalcError, match="payments"):
+        taxcalc_math.refund_deadline(good[0], good[1], None, [], [])
+
+
+def test_no_holiday_dates_in_source():
+    source = Path(taxcalc_math.__file__).read_text(encoding="utf-8")
+    assert not re.search(r"\d{4}-\d{2}-\d{2}", source)
+    assert "YYYY-MM-DD" not in source
+
+
+def test_registries():
+    assert set(taxcalc_math.FUNCTIONS) == {
+        "arithmetic",
+        "capital_loss_carryover",
+        "basis_rollforward",
+        "refund_deadline",
+    }
+    assert taxcalc_math.FUNCTIONS["arithmetic"] is arithmetic
+    assert taxcalc_math.FUNCTIONS["refund_deadline"] is taxcalc_math.refund_deadline
+    assert set(taxcalc_math.INPUT_SOURCE_KEYS) == set(taxcalc_math.FUNCTIONS)
+    assert taxcalc_math.INPUT_SOURCE_KEYS["arithmetic"] == ["operands[*]"]
+    assert taxcalc_math.INPUT_SOURCE_KEYS["basis_rollforward"] == [
+        "opening",
+        "additions[*].amount",
+        "reductions[*].amount",
+    ]
+    assert taxcalc_math.INPUT_SOURCE_KEYS["refund_deadline"] == [
+        "filing_date",
+        "due_date",
+        "payments[*].date",
+        "holidays[*].date",
+    ]
+    assert len(taxcalc_math.INPUT_SOURCE_KEYS["capital_loss_carryover"]) == 6
