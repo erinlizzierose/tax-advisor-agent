@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Literal, Optional, Set, Tuple
 
 import taxcalc_math
 
@@ -1131,3 +1132,285 @@ def check_workspace(root: Path, files: Dict[str, Optional[str]], changed: Set[st
     except Exception as exc:  # fail closed: an unexpected error is a problem, never an escape
         problems.add(problems.current, 0, "internal recheck error (%s)" % type(exc).__name__, "ask the user")
     return problems.lines()
+
+
+# --- Applying pending changes --------------------------------------------------
+
+_KINDS = ("content", "replace", "diff", "delete", "check")
+_NO_APPLY = "diff does not apply to the current file"
+_HUNK_RE = re.compile(r"@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
+_KEEP_LINES_RE = re.compile(r"[^\n]*\n|[^\n]+")
+
+
+@dataclass
+class Change:
+    path: str
+    kind: Literal["content", "replace", "diff", "delete", "check"]
+    content: Optional[str] = None
+    old: Optional[str] = None
+    new: Optional[str] = None
+    replace_all: bool = False
+    diff: Optional[str] = None
+
+
+def _parse_hunks(diff: str) -> List[Tuple[int, int, List[Tuple[str, str, bool]]]]:
+    """(old start, old count, lines) per hunk; each line is (' ', '-' or '+', text, has no newline)."""
+    lines = diff.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    hunks: List[Tuple[int, int, List[Tuple[str, str, bool]]]] = []
+    index = 0
+    while index < len(lines) and not lines[index].startswith("@@"):
+        index += 1
+    if index == len(lines):
+        if any(line.startswith("--- ") for line in lines) and any(line.startswith("+++ ") for line in lines):
+            return hunks
+        raise RecheckError("diff is malformed")
+    while index < len(lines):
+        match = _HUNK_RE.match(lines[index])
+        if match is None:
+            raise RecheckError("diff is malformed")
+        old_start = int(match.group(1))
+        old_left = int(match.group(2)) if match.group(2) is not None else 1
+        new_left = int(match.group(4)) if match.group(4) is not None else 1
+        old_count = old_left
+        body: List[Tuple[str, str, bool]] = []
+        index += 1
+        while old_left > 0 or new_left > 0:
+            if index >= len(lines):
+                raise RecheckError("diff is malformed")
+            line = lines[index]
+            sign, text = (line[:1], line[1:]) if line else (" ", "")
+            if sign == " ":
+                old_left, new_left = old_left - 1, new_left - 1
+            elif sign == "-":
+                old_left -= 1
+            elif sign == "+":
+                new_left -= 1
+            else:
+                raise RecheckError("diff is malformed")
+            if old_left < 0 or new_left < 0:
+                raise RecheckError("diff is malformed")
+            body.append((sign, text, False))
+            index += 1
+            if index < len(lines) and lines[index].startswith("\\"):
+                body[-1] = (sign, text, True)
+                index += 1
+        if index < len(lines) and lines[index].startswith("\\"):
+            index += 1
+        hunks.append((old_start, old_count, body))
+        if index < len(lines) and not lines[index].startswith("@@"):
+            raise RecheckError("diff is malformed")
+    return hunks
+
+
+def _apply_unified_diff(current: Optional[str], diff: str) -> str:
+    hunks = _parse_hunks(diff)
+    lines = _KEEP_LINES_RE.findall(current or "")
+    out: List[str] = []
+    cursor = 0
+    for old_start, old_count, body in hunks:
+        if old_start == 0:
+            if lines:
+                raise RecheckError(_NO_APPLY)
+            pos = 0
+        else:
+            pos = old_start if old_count == 0 else old_start - 1
+        if pos < cursor or pos > len(lines):
+            raise RecheckError(_NO_APPLY)
+        out.extend(lines[cursor:pos])
+        for sign, text, no_newline in body:
+            wanted = text if no_newline else text + "\n"
+            if sign == "+":
+                out.append(wanted)
+                continue
+            if pos >= len(lines) or lines[pos] != wanted:
+                raise RecheckError(_NO_APPLY)
+            if sign == " ":
+                out.append(lines[pos])
+            pos += 1
+        cursor = pos
+    out.extend(lines[cursor:])
+    if any(not line.endswith("\n") for line in out[:-1]):
+        raise RecheckError("diff is malformed")
+    return "".join(out)
+
+
+def apply_change(current: Optional[str], change: Change) -> Optional[str]:
+    """The file text after one change; None when the file is deleted. Raises RecheckError when it cannot apply."""
+    kind = change.kind
+    if kind == "content":
+        if not isinstance(change.content, str):
+            raise RecheckError("change has no content")
+        return change.content
+    if kind == "replace":
+        if not isinstance(change.old, str) or not isinstance(change.new, str):
+            raise RecheckError("change has no old and new text")
+        count = current.count(change.old) if current is not None and change.old else 0
+        if count == 0 or (count > 1 and not change.replace_all):
+            raise RecheckError("edit target not found or not unique")
+        return current.replace(change.old, change.new, -1 if change.replace_all else 1)
+    if kind == "diff":
+        if not isinstance(change.diff, str):
+            raise RecheckError("change has no diff")
+        return _apply_unified_diff(current, change.diff)
+    if kind == "delete":
+        return None
+    if kind == "check":
+        return current
+    raise RecheckError("unknown change kind '%s'" % (kind,))
+
+
+def _workspace_key(root: Path, path: str) -> Tuple[Optional[str], Optional[str]]:
+    """(workspace-relative POSIX key, problem) for a change path that may be absolute."""
+    outside = "path is outside the workspace"
+    if not isinstance(path, str) or not path or "\x00" in path:
+        return None, "path is not a usable file path"
+    rel = path
+    if os.path.isabs(path):
+        base = os.path.abspath(str(root))
+        real = str(root.resolve())
+        lexical = os.path.normpath(path)
+        found = None
+        if ".." not in path.replace("\\", "/").split("/"):
+            for prefix in (base, real):
+                if lexical.startswith(prefix.rstrip(os.sep) + os.sep):
+                    found = lexical[len(prefix.rstrip(os.sep)) + 1 :]
+                    break
+        if found is None:
+            try:
+                found = Path(path).resolve().relative_to(root.resolve()).as_posix()
+            except (ValueError, OSError, RuntimeError):
+                return None, outside
+        rel = found.replace(os.sep, "/")
+    parts = rel.split("/")
+    if ".." in parts:
+        return None, outside
+    parts = [part for part in parts if part not in ("", ".")]
+    if not parts:
+        return None, outside
+    return "/".join(parts), None
+
+
+def recheck(root: Path, changes: List[Change]) -> List[str]:
+    """Apply every change into one overlay, then check the workspace as it would be; [] when clean."""
+    problems: List[str] = []
+    try:
+        root = Path(root)
+        overlay: Dict[str, Optional[str]] = {}
+        changed: Set[str] = set()
+        skipped: Set[str] = set()
+        ws = _Workspace(root, overlay)
+        for change in changes:
+            key, bad = _workspace_key(root, change.path)
+            if key is None:
+                problems.append("%s:0: %s" % (change.path, bad))
+                continue
+            if key in skipped:
+                continue
+            if key.lower().endswith(".ipynb"):
+                problems.append("%s:0: notebooks can't be checked; write markdown instead" % key)
+                skipped.add(key)
+                continue
+            if ws.path_problem(key):
+                changed.add(key)  # check_workspace reports it
+                skipped.add(key)
+                continue
+            try:
+                if change.kind in ("replace", "diff"):
+                    try:
+                        current = overlay[key] if key in overlay else ws.disk_text(key)
+                    except _Unreadable as exc:
+                        raise RecheckError("file %s" % exc) from None
+                else:
+                    current = overlay.get(key)
+                result = apply_change(current, change)
+            except RecheckError as exc:
+                problems.append("%s:0: %s; re-read the file and try again" % (key, exc))
+                overlay.pop(key, None)
+                changed.discard(key)
+                skipped.add(key)
+                continue
+            changed.add(key)
+            if change.kind != "check":
+                overlay[key] = result
+        problems.extend(check_workspace(root, overlay, changed))
+    except Exception as exc:  # fail closed: an unexpected error is a problem, never an escape
+        problems.append("-:0: internal recheck error (%s); ask the user" % type(exc).__name__)
+    return problems
+
+
+# --- Command line ---------------------------------------------------------------
+
+_FIELDS = ("content", "old", "new", "diff")
+_REQUIRED = {"content": ("content",), "replace": ("old", "new"), "diff": ("diff",), "delete": (), "check": ()}
+
+
+def _parse_change(item: object, number: int) -> Tuple[Optional[Change], Optional[str]]:
+    if not isinstance(item, dict):
+        return None, "-:0: change %d is not an object" % number
+    path = item.get("path")
+    if not isinstance(path, str) or not path:
+        return None, "-:0: change %d has no path" % number
+    kind = item.get("kind")
+    if kind not in _KINDS:
+        return None, "%s:0: change has unknown kind %s" % (path, json.dumps(kind))
+    for name in _FIELDS:
+        if name in item and item[name] is not None and not isinstance(item[name], str):
+            return None, "%s:0: change field %s must be a string" % (path, name)
+    for name in _REQUIRED[kind]:
+        if not isinstance(item.get(name), str):
+            return None, "%s:0: %s change needs %s" % (path, kind, name)
+    if kind == "replace" and not item["old"]:
+        return None, "%s:0: replace change needs a non-empty old" % path
+    replace_all = item.get("replace_all", False)
+    if not isinstance(replace_all, bool):
+        return None, "%s:0: change field replace_all must be true or false" % path
+    change = Change(
+        path=path,
+        kind=kind,
+        content=item.get("content"),
+        old=item.get("old"),
+        new=item.get("new"),
+        replace_all=replace_all,
+        diff=item.get("diff"),
+    )
+    return change, None
+
+
+def _fail(message: str) -> int:
+    sys.stderr.write("[taxcalc_recheck] %s\n" % " ".join(message.split()))
+    return 1
+
+
+def main() -> int:
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    except ValueError as exc:
+        return _fail("stdin is not valid JSON (%s)" % type(exc).__name__)
+    except Exception as exc:
+        return _fail("cannot read stdin (%s)" % type(exc).__name__)
+    try:
+        if not isinstance(data, dict) or not isinstance(data.get("root"), str) or not isinstance(data.get("changes"), list):
+            return _fail('stdin must be {"root": string, "changes": list}')
+        root = Path(data["root"])
+        if not data["root"] or not root.is_dir():
+            return _fail("root is not a directory")
+        changes: List[Change] = []
+        problems: List[str] = []
+        for number, item in enumerate(data["changes"], 1):
+            change, problem = _parse_change(item, number)
+            if change is not None:
+                changes.append(change)
+            else:
+                problems.append(str(problem))
+        problems.extend(recheck(root, changes))
+        sys.stdout.write(json.dumps({"ok": not problems, "problems": problems}) + "\n")
+        sys.stdout.flush()
+        return 0
+    except Exception as exc:
+        return _fail("unexpected error (%s)" % type(exc).__name__)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

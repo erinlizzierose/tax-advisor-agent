@@ -336,6 +336,7 @@ def test_module_is_stdlib_only():
         "os",
         "pathlib",
         "re",
+        "sys",
         "typing",
         "taxcalc_math",
     }
@@ -846,3 +847,343 @@ def test_scan_error_becomes_problem(tmp_path):
 
     problems = check_workspace(tmp_path, {"00_CONTROL/x.md": "ok\nabout $1.5k\n"}, {"00_CONTROL/x.md"})
     assert len(problems) == 1 and problems[0].startswith("00_CONTROL/x.md:2: unreadable amount")
+
+
+# --- change application, recheck() and the CLI ---------------------------------
+
+NOTES = "00_CONTROL/NOTES.md"
+
+
+def _chg(path, kind, **fields):
+    from taxcalc_recheck import Change
+
+    return Change(path=path, kind=kind, **fields)
+
+
+def _recheck(tmp_path, disk, *changes):
+    from taxcalc_recheck import recheck
+
+    _write(tmp_path, dict(BASE, **disk))
+    return recheck(tmp_path, list(changes))
+
+
+def test_apply_content_delete_and_check():
+    from taxcalc_recheck import apply_change
+
+    assert apply_change("old", _chg("a.md", "content", content="new")) == "new"
+    assert apply_change(None, _chg("a.md", "content", content="")) == ""
+    assert apply_change("old", _chg("a.md", "delete")) is None
+    assert apply_change("old", _chg("a.md", "check")) == "old"
+    assert apply_change(None, _chg("a.md", "check")) is None
+    with pytest.raises(RecheckError):
+        apply_change("old", _chg("a.md", "content"))
+    with pytest.raises(RecheckError):
+        apply_change("old", _chg("a.md", "bogus"))
+
+
+def test_apply_replace_unique():
+    from taxcalc_recheck import apply_change
+
+    assert apply_change("a b c\n", _chg("x", "replace", old="b", new="B")) == "a B c\n"
+    assert apply_change("a b b\n", _chg("x", "replace", old="b", new="B", replace_all=True)) == "a B B\n"
+    assert apply_change("a b c\n", _chg("x", "replace", old="b", new="")) == "a  c\n"
+
+
+@pytest.mark.parametrize(
+    "current, old, replace_all",
+    [("a b c", "z", False), ("a b b", "b", False), ("a b c", "z", True), (None, "b", False), ("abc", "", False)],
+)
+def test_apply_replace_missing_or_ambiguous_blocks(current, old, replace_all):
+    from taxcalc_recheck import apply_change
+
+    with pytest.raises(RecheckError, match="edit target not found or not unique"):
+        apply_change(current, _chg("x", "replace", old=old, new="Q", replace_all=replace_all))
+
+
+def test_replace_missing_target_becomes_problem_not_prediction(tmp_path):
+    change = _chg(NOTES, "replace", old="not there", new="$9,999 [C-2024-01]")
+    problems = _recheck(tmp_path, {NOTES: "plain\n"}, change)
+    assert problems == [NOTES + ":0: edit target not found or not unique; re-read the file and try again"]
+    assert (tmp_path / NOTES).read_text(encoding="utf-8") == "plain\n"
+
+
+SPIKE_NEW = (
+    "Index: {ROOT}/00_CONTROL/SPIKE_B.md\n"
+    "===================================================================\n"
+    "--- {ROOT}/00_CONTROL/SPIKE_B.md\n"
+    "+++ {ROOT}/00_CONTROL/SPIKE_B.md\n"
+    "@@ -0,0 +1 @@\n"
+    "+C-2 | basis | 400 .\n"
+)
+SPIKE_UPDATE = (
+    "Index: {ROOT}/00_CONTROL/SPIKE_B.md\n"
+    "===================================================================\n"
+    "--- {ROOT}/00_CONTROL/SPIKE_B.md\n"
+    "+++ {ROOT}/00_CONTROL/SPIKE_B.md\n"
+    "@@ -1,2 +1,2 @@\n"
+    " C-1 | basis | 100 .\n"
+    "-C-2 | basis | 400 .\n"
+    "+C-2 | basis | 450 .\n"
+)
+
+
+def test_apply_unified_diff_absolute_paths(tmp_path):
+    from taxcalc_recheck import apply_change
+
+    root = str(tmp_path)
+    assert apply_change(None, _chg("x", "diff", diff=SPIKE_NEW.replace("{ROOT}", root))) == "C-2 | basis | 400 .\n"
+    assert apply_change("", _chg("x", "diff", diff=SPIKE_NEW.replace("{ROOT}", root))) == "C-2 | basis | 400 .\n"
+    current = "C-1 | basis | 100 .\nC-2 | basis | 400 .\n"
+    update = _chg("x", "diff", diff=SPIKE_UPDATE.replace("{ROOT}", root))
+    assert apply_change(current, update) == "C-1 | basis | 100 .\nC-2 | basis | 450 .\n"
+
+
+def test_apply_diff_details():
+    from taxcalc_recheck import apply_change
+
+    def run(current, diff):
+        return apply_change(current, _chg("x", "diff", diff=diff))
+
+    assert run("a\nb\nc\n", "@@ -2 +2 @@\n-b\n+B\n") == "a\nB\nc\n"
+    assert run("a\nb\nc\n", "@@ -1,0 +2,1 @@\n+X\n") == "a\nX\nb\nc\n"
+    assert run("a\nb\nc\n", "@@ -3,1 +3,2 @@\n c\n+d\n") == "a\nb\nc\nd\n"
+    assert run("a\r\nb\r\n", "@@ -1,2 +1,2 @@\n a\r\n-b\r\n+B\r\n") == "a\r\nB\r\n"
+    assert run("a\nb", "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+B\n\\ No newline at end of file\n") == "a\nB"
+    assert run("a\nb", "@@ -1,2 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+b\n+c\n") == "a\nb\nc\n"
+    assert run("a\nb\nc\nd\ne\n", "@@ -1 +1 @@\n-a\n+A\n@@ -5 +5 @@\n-e\n+E\n") == "A\nb\nc\nd\nE\n"
+
+
+@pytest.mark.parametrize(
+    "current, diff",
+    [
+        ("a\nb\n", "@@ -1,2 +1,2 @@\n a\n-z\n+Z\n"),
+        ("a\nb\n", "@@ -1,2 +1,2 @@\n x\n-b\n+B\n"),
+        ("a\nb\n", "@@ -2 +2 @@\n-b\n+B\n@@ -1 +1 @@\n-a\n+A\n"),
+        ("a\n", "@@ -3 +3 @@\n-c\n+C\n"),
+        ("a\n", "@@ -0,0 +1 @@\n+X\n"),
+        ("a\nb", "@@ -2 +2 @@\n-b\n+B\n"),
+        (None, "@@ -1 +1 @@\n-a\n+A\n"),
+        ("a\n", "not a diff at all\n"),
+        ("a\n", "@@ -1,2 +1,2 @@\n a\n"),
+    ],
+)
+def test_apply_diff_context_mismatch_blocks(current, diff):
+    from taxcalc_recheck import apply_change
+
+    with pytest.raises(RecheckError):
+        apply_change(current, _chg("x", "diff", diff=diff))
+
+
+def test_apply_diff_mismatch_message():
+    from taxcalc_recheck import apply_change
+
+    with pytest.raises(RecheckError, match="diff does not apply to the current file"):
+        apply_change("a\n", _chg("x", "diff", diff="@@ -1 +1 @@\n-z\n+Z\n"))
+
+
+def test_diff_change_through_recheck_uses_absolute_paths(tmp_path):
+    diff = SPIKE_NEW.replace("{ROOT}", str(tmp_path))
+    path = str(tmp_path / "00_CONTROL/SPIKE_B.md")
+    assert _recheck(tmp_path, {}, _chg(path, "diff", diff=diff)) == []
+    problems = _recheck(tmp_path, {}, _chg(path, "diff", diff=diff.replace("400 .", "$1,500 .")))
+    assert len(problems) == 1 and problems[0].startswith("00_CONTROL/SPIKE_B.md:1: $1,500 has no calculation tag")
+
+
+def test_recheck_clean_and_overlay_read_order(tmp_path):
+    ok = _chg(NOTES, "content", content="nothing to see\n")
+    assert _recheck(tmp_path, {}, ok) == []
+    first = _chg(NOTES, "content", content="alpha beta\n")
+    second = _chg(NOTES, "replace", old="beta", new="gamma")
+    assert _recheck(tmp_path, {NOTES: "disk text\n"}, first, second) == []
+    bad = _chg(NOTES, "replace", old="beta", new="gamma $1,500")
+    problems = _recheck(tmp_path, {NOTES: "disk text\n"}, first, bad)
+    assert len(problems) == 1 and "$1,500 has no calculation tag" in problems[0]
+
+
+def test_multi_file_patch_overlay(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row())}
+    row = _clc_row("C-2024-03")
+    sheet = _chg(SHEET_2024, "replace", old=_clc_row() + "\n", new=_clc_row() + "\n" + row + "\n")
+    memo = _chg(NOTES, "content", content="Deduction used $1,000 [C-2024-03:deduction_used]\n")
+    assert _recheck(tmp_path, disk, sheet, memo) == []
+    assert len(_recheck(tmp_path, disk, memo)) == 1
+    memo_only = _chg(NOTES, "content", content="Deduction used $1,000 [C-2024-09:deduction_used]\n")
+    assert len(_recheck(tmp_path, disk, sheet, memo_only)) == 1
+
+
+def test_delete_and_check_kinds(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row())}
+    problems = _recheck(tmp_path, disk, _chg(SHEET_2024, "delete"))
+    assert len(problems) == 1 and "deleting a calculation sheet is blocked" in problems[0]
+    assert _recheck(tmp_path, disk, _chg(SHEET_2024, "check")) == []
+    problems = _recheck(tmp_path, {NOTES: "paid $1,500 in fees\n"}, _chg(NOTES, "check"))
+    assert len(problems) == 1 and "$1,500 has no calculation tag" in problems[0]
+    assert (tmp_path / SHEET_2024).exists()
+
+
+def test_notebook_paths_blocked(tmp_path):
+    path = "02_RESEARCH/analysis.ipynb"
+    problems = _recheck(tmp_path, {}, _chg(path, "content", content="{}"))
+    assert problems == [path + ":0: notebooks can't be checked; write markdown instead"]
+
+
+def test_path_outside_root_blocks(tmp_path):
+    outside = tmp_path.parent / "elsewhere.md"
+    problems = _recheck(tmp_path, {}, _chg(str(outside), "content", content="x\n"))
+    assert problems == [str(outside) + ":0: path is outside the workspace"]
+    problems = _recheck(tmp_path, {}, _chg("00_CONTROL/../../x.md", "content", content="x\n"))
+    assert problems == ["00_CONTROL/../../x.md:0: path is outside the workspace"]
+    problems = _recheck(tmp_path, {}, _chg("/etc/passwd", "check"))
+    assert problems == ["/etc/passwd:0: path is outside the workspace"]
+    dotdot = str(tmp_path) + "/00_CONTROL/../../x.md"
+    assert _recheck(tmp_path, {}, _chg(dotdot, "content", content="x\n")) == [dotdot + ":0: path is outside the workspace"]
+    sibling = str(tmp_path) + "-sibling/00_CONTROL/x.md"
+    assert _recheck(tmp_path, {}, _chg(sibling, "content", content="x\n")) == [sibling + ":0: path is outside the workspace"]
+
+
+def test_absolute_path_inside_root_and_symlinked_root(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    from taxcalc_recheck import recheck
+
+    text = "paid $1,500 in fees\n"
+    for root, path in ((real, alias / NOTES), (alias, real / NOTES), (alias, alias / NOTES), (real, real / NOTES)):
+        problems = recheck(root, [_chg(str(path), "content", content=text)])
+        assert len(problems) == 1 and problems[0].startswith(NOTES + ":1: $1,500 has no calculation tag"), (root, path)
+
+
+def test_symlink_escape_is_blocked(tmp_path):
+    root = tmp_path / "ws"
+    (root / "00_CONTROL").mkdir(parents=True)
+    outside = tmp_path / "outside.md"
+    outside.write_text("secret\n", encoding="utf-8")
+    (root / NOTES).symlink_to(outside)
+    from taxcalc_recheck import recheck
+
+    problems = recheck(root, [_chg(NOTES, "replace", old="secret", new="public")])
+    assert len(problems) == 1 and "resolves outside the workspace" in problems[0]
+    assert outside.read_text(encoding="utf-8") == "secret\n"
+
+
+def test_failed_change_is_excluded_but_others_still_checked(tmp_path):
+    bad = _chg("00_CONTROL/A.md", "replace", old="zzz", new="$9,999")
+    good = _chg(NOTES, "content", content="paid $1,500 in fees\n")
+    problems = _recheck(tmp_path, {"00_CONTROL/A.md": "text\n"}, bad, good)
+    assert len(problems) == 2
+    assert "00_CONTROL/A.md:0: edit target not found or not unique; re-read the file and try again" in problems
+    assert any(p.startswith(NOTES + ":1: $1,500") for p in problems)
+
+
+def test_unreadable_edit_target_is_a_problem(tmp_path):
+    _write(tmp_path, dict(BASE, **{NOTES: ""}))
+    (tmp_path / NOTES).write_bytes(b"\xff\xfe bad")
+    from taxcalc_recheck import recheck
+
+    problems = recheck(tmp_path, [_chg(NOTES, "replace", old="x", new="y")])
+    assert len(problems) == 1 and problems[0].startswith(NOTES + ":0: ") and "UTF-8" in problems[0]
+
+
+def test_recheck_never_raises(tmp_path, monkeypatch):
+    from taxcalc_recheck import recheck
+
+    def boom(*args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(taxcalc_recheck, "check_workspace", boom)
+    problems = recheck(tmp_path, [_chg(NOTES, "content", content="x\n")])
+    assert len(problems) == 1 and "internal recheck error (RuntimeError)" in problems[0]
+
+
+def _cli(payload, raw=None):
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = Path(taxcalc_recheck.__file__)
+    data = raw if raw is not None else json.dumps(payload)
+    return subprocess.run(
+        [sys.executable, str(script)], input=data, capture_output=True, text=True, timeout=60, cwd=str(script.parent.parent)
+    )
+
+
+def test_cli_ok_and_problems(tmp_path):
+    import json
+
+    _write(tmp_path, dict(BASE))
+    done = _cli({"root": str(tmp_path), "changes": [{"path": NOTES, "kind": "content", "content": "plain words\n"}]})
+    assert done.returncode == 0 and done.stderr == ""
+    assert json.loads(done.stdout) == {"ok": True, "problems": []}
+    assert done.stdout.count("\n") <= 1
+
+    done = _cli({"root": str(tmp_path), "changes": [{"path": NOTES, "kind": "content", "content": "paid $1,500 in fees\n"}]})
+    result = json.loads(done.stdout)
+    assert done.returncode == 0 and result["ok"] is False and len(result["problems"]) == 1
+    assert result["problems"][0].startswith(NOTES + ":1: $1,500 has no calculation tag")
+
+    edit = {"path": str(tmp_path / NOTES), "kind": "replace", "old": "x", "new": "y", "replace_all": True}
+    done = _cli({"root": str(tmp_path), "changes": [edit]})
+    assert done.returncode == 0 and json.loads(done.stdout)["ok"] is False
+    assert _cli({"root": str(tmp_path), "changes": []}).stdout.strip() == '{"ok": true, "problems": []}'
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"path": NOTES, "kind": "explode"},
+        {"path": NOTES, "kind": "content"},
+        {"path": NOTES, "kind": "replace", "old": "a"},
+        {"path": NOTES, "kind": "diff"},
+        {"path": NOTES, "kind": "content", "content": 5},
+        {"path": NOTES, "kind": "replace", "old": "a", "new": "b", "replace_all": "yes"},
+        {"kind": "delete"},
+        "not an object",
+    ],
+)
+def test_cli_bad_change_is_a_problem_not_a_crash(tmp_path, change):
+    import json
+
+    done = _cli({"root": str(tmp_path), "changes": [change]})
+    result = json.loads(done.stdout)
+    assert done.returncode == 0 and result["ok"] is False and len(result["problems"]) == 1
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["", "not json", "[]", '{"root": "/tmp"}', '{"root": 5, "changes": []}', '{"root": "/tmp", "changes": {}}', "\xff"],
+)
+def test_cli_garbage_stdin_exits_1(raw):
+    done = _cli(None, raw=raw)
+    assert done.returncode == 1 and done.stdout == ""
+    assert done.stderr.strip() and len(done.stderr.strip().splitlines()) == 1
+
+
+def test_cli_missing_root_directory_exits_1(tmp_path):
+    done = _cli({"root": str(tmp_path / "nope"), "changes": []})
+    assert done.returncode == 1 and done.stdout == "" and done.stderr.strip()
+
+
+def test_cli_works_from_installed_folder(tmp_path):
+    import json
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    tools = Path(taxcalc_recheck.__file__).parent
+    folder = tmp_path / "ws" / ".tax-advisor"
+    folder.mkdir(parents=True)
+    for name in ("taxcalc_math.py", "taxcalc_recheck.py"):
+        shutil.copy(str(tools / name), str(folder / name))
+    payload = {"root": str(tmp_path / "ws"), "changes": [{"path": NOTES, "kind": "content", "content": "words\n"}]}
+    done = subprocess.run(
+        [sys.executable, str(folder / "taxcalc_recheck.py")],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(tmp_path),
+    )
+    assert done.returncode == 0 and json.loads(done.stdout) == {"ok": True, "problems": []}
