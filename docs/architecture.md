@@ -99,6 +99,22 @@ The evals check the instruction-only rules by running the real agent and inspect
 
 The protected-file audit (`protected_snapshot` in `evals/harness/workspace.py`) hashes every file outside the write allow-list, including the installed `.claude/` and `.opencode/` trees; only the harness's own transcript file is exempt. Live smoke runs on 2026-10-30 (Claude Code 2.1.311 and OpenCode v2.1.4, scenario `seed-enforcement`) showed neither CLI writing into those directories: `.claude/` stayed exactly as installed and `.opencode/` held only `agents/`. The audit is deliberately fail-closed with no exemptions for CLI-owned files. A future CLI version that writes into its project config directory (for example `.opencode/package.json`, `.opencode/node_modules/` or `.claude/settings.local.json`) would make every row fail visibly as "protected files changed" until that is handled explicitly; `tests/test_workspace_cli_writes.py` pins this outcome.
 
+## Evaluation method
+
+- **Checks grade the files the agent wrote.** What it says in chat doesn't count. Deterministic checks match values and dates against an answer key, which was checked against the Internal Revenue Code, regulations and IRS publications. An Opus judge grades meaning, and a pass must quote a file the agent wrote.
+- **Nothing protected may change.** Every file outside the write allow-list is hashed before and after each run. Any change fails the run.
+- **Results are tied to versions.** Each row records hashes of the agent, installer, checker and sample data. A run is reused only if all of them match.
+- **One bounded fix round.** Failures from the first full runs were classified as agent mistakes or check problems. Check problems were fixed once, and the final runs were published as they came out.
+- **Transcripts are scanned before saving.** Paths, timestamps and IDs are normalized. A transcript with anything that could be personal is withheld, and only its row is kept.
+
+Before publishing, several agents reviewed the code adversarially, followed by two rounds of rechecks.
+
+### How the guardrails were tested
+
+- Unit tests run the Claude hook against tables of protected and allowed paths: case variants, Unicode look-alikes, hard links and symlinks to the seed, `..` and absolute patterns in globs, and padded paths.
+- A small evaluator applies OpenCode's documented rule order to the rendered rules over the same tables.
+- In the live evals, the lock blocked all 5 writes the agents attempted in the final runs, and all 3 in an earlier baseline run.
+
 ## Known limitations
 
 - **Instruction-only rules.** The approval gates, research labels, no-claims-without-evidence rule, the untrusted-content rule and the outbound-data rule are instruction-only; nothing in either tool blocks a violation.

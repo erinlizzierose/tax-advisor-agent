@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 0 80 80" width="80" height="80" role="img" aria-labelledby="title">
+  <title id="title">tax-agent</title>
+  <style>
+    .page { fill: #1B2540; } .fold { fill: #55627D; } .rule { stroke: #FFFFFF; } .check { stroke: #3DBE7E; }
+    @media (prefers-color-scheme: dark) {
+      .page { fill: #E6EDF3; } .fold { fill: #9AA7BA; } .rule { stroke: #1B2540; } .check { stroke: #2F9E68; }
+    }
+  </style>
+  <path class="page" d="M8 0H46L64 18V72A8 8 0 0 1 56 80H8A8 8 0 0 1 0 72V8A8 8 0 0 1 8 0Z"/>
+  <path class="fold" d="M46 0V12A6 6 0 0 0 52 18H64Z"/>
+  <g class="rule" fill="none" stroke-width="6" stroke-linecap="round">
+    <path d="M14 28H40"/>
+    <path d="M14 42H34"/>
+  </g>
+  <path class="check" fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" d="M15 59L24 67L42 51"/>
+</svg>
