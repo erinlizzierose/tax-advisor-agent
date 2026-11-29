@@ -35,7 +35,22 @@ from . import _proc
 AGENT = "tax-advisor"
 # The ceiling on what `--allowedTools` may grant: the agent's own tool allowlist in
 # agent/claude/frontmatter.yaml (a test keeps the two equal).
-APPROVED_TOOLS = frozenset({"Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "Skill"})
+APPROVED_TOOLS = frozenset(
+    {
+        "Read",
+        "Write",
+        "Edit",
+        "Glob",
+        "Grep",
+        "WebFetch",
+        "WebSearch",
+        "Skill",
+        "mcp__taxcalc__arithmetic",
+        "mcp__taxcalc__capital_loss_carryover",
+        "mcp__taxcalc__basis_rollforward",
+        "mcp__taxcalc__refund_deadline",
+    }
+)
 TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 # The one scoped form accepted: `WebFetch(domain:<host>)` or `WebFetch(domain:*.<host>)`, a
 # lowercase DNS name with no other wildcard (Claude Code docs: a leading `*.` matches any

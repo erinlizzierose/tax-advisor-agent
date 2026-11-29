@@ -1,6 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "model": "opus",
+  "agent": "tax-advisor",
   "permissions": {
     "allow": [
       "Read",
@@ -12,15 +13,19 @@
       "WebFetch(domain:law.cornell.edu)",
       "WebFetch(domain:www.law.cornell.edu)",
       "WebSearch",
-      "Skill"
+      "Skill",
+      "mcp__taxcalc__arithmetic",
+      "mcp__taxcalc__capital_loss_carryover",
+      "mcp__taxcalc__basis_rollforward",
+      "mcp__taxcalc__refund_deadline"
     ],
     "deny": [
       "Bash",
       "Agent",
-      "Task",
-      "mcp__*"
+      "Task"
     ]
   },
+  "enabledMcpjsonServers": ["taxcalc"],
   "hooks": {
     "PreToolUse": [
       {
@@ -30,6 +35,41 @@
             "type": "command",
             "command": "python3",
             "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard_paths.py"],
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/mcp_gate.py"],
+            "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/recheck_hook.py", "pre"],
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/recheck_hook.py", "post"],
             "onFailure": "block"
           }
         ]

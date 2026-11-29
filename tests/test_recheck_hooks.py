@@ -1,0 +1,230 @@
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+TOOLS = ROOT / "agent" / "tools"
+HOOKS = ROOT / "agent" / "claude" / "hooks"
+
+ALLOWED = [
+    "mcp__taxcalc__arithmetic",
+    "mcp__taxcalc__capital_loss_carryover",
+    "mcp__taxcalc__basis_rollforward",
+    "mcp__taxcalc__refund_deadline",
+]
+GATE_MARKER = "[tax-advisor-mcp-gate] blocked:"
+RECHECK_MARKER = "[tax-advisor-recheck] blocked:"
+STATE = "CURRENT_STATE.md"
+WRONG = "The refund is $1,234.00 this year.\n"
+CLEAN = "Nothing computed yet.\n"
+
+
+@pytest.fixture
+def ws(tmp_path):
+    """An installed-layout workspace: tools in .tax-advisor/, hooks in .claude/hooks/."""
+    tools = tmp_path / ".tax-advisor"
+    tools.mkdir()
+    for src in TOOLS.glob("*.py"):
+        shutil.copy(src, tools / src.name)
+    hooks = tmp_path / ".claude" / "hooks"
+    hooks.mkdir(parents=True)
+    for name in ("recheck_hook.py", "mcp_gate.py"):
+        shutil.copy(HOOKS / name, hooks / name)
+    return tmp_path
+
+
+def run_hook(ws, name, payload, *args, raw=None):
+    stdin = raw if raw is not None else json.dumps(payload)
+    return subprocess.run(
+        [sys.executable, str(ws / ".claude" / "hooks" / name), *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def gate(ws, tool_name):
+    return run_hook(ws, "mcp_gate.py", {"tool_name": tool_name, "tool_input": {}})
+
+
+def write(path, content):
+    return {"tool_name": "Write", "tool_input": {"file_path": str(path), "content": content}}
+
+
+# --- mcp_gate ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ALLOWED)
+def test_mcp_gate_allows_exact_names(ws, name):
+    result = gate(ws, name)
+    assert result.returncode == 0 and result.stderr == ""
+
+
+def test_mcp_gate_blocks_other_server(ws):
+    result = gate(ws, "mcp__rogue__add")
+    assert result.returncode == 2
+    assert result.stderr.startswith(GATE_MARKER)
+    assert "mcp__rogue__add is not an allowed calculator tool" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "mcp__taxcalc__arithmetic_x",
+        "mcp__taxcalc_x__arithmetic",
+        "mcp__taxcalc__arithmetic ",
+        "MCP__taxcalc__arithmetic",
+        "",
+        None,
+        7,
+        ["mcp__taxcalc__arithmetic"],
+    ],
+)
+def test_mcp_gate_blocks_prefix_trick(ws, name):
+    result = gate(ws, name)
+    assert result.returncode == 2
+    assert result.stderr.startswith(GATE_MARKER)
+
+
+@pytest.mark.parametrize("raw", ["", "not json", "[]", "null", '{"tool_input": {}}'])
+def test_mcp_gate_blocks_unreadable_input(ws, raw):
+    result = run_hook(ws, "mcp_gate.py", None, raw=raw)
+    assert result.returncode == 2
+    assert result.stderr.startswith(GATE_MARKER)
+
+
+# --- recheck_hook -----------------------------------------------------------------
+
+
+def test_recheck_hook_pre_blocks_wrong_number(ws):
+    result = run_hook(ws, "recheck_hook.py", write(ws / STATE, WRONG), "pre")
+    assert result.returncode == 2
+    lines = result.stderr.splitlines()
+    assert lines[0] == RECHECK_MARKER
+    assert len(lines) >= 2 and all(ln.startswith("- ") for ln in lines[1:])
+    assert "$1,234.00" in result.stderr
+    assert result.stdout == ""
+
+
+def test_recheck_hook_pre_allows_clean_write(ws):
+    result = run_hook(ws, "recheck_hook.py", write(ws / STATE, CLEAN), "pre")
+    assert result.returncode == 0
+    assert result.stdout == "" and result.stderr == ""
+
+
+def test_recheck_hook_pre_edit_replaces(ws):
+    (ws / STATE).write_text("Nothing computed yet.\n", encoding="utf-8")
+    edit = {
+        "tool_name": "Edit",
+        "tool_input": {"file_path": str(ws / STATE), "old_string": "Nothing", "new_string": "$1,234.00 is"},
+    }
+    result = run_hook(ws, "recheck_hook.py", edit, "pre")
+    assert result.returncode == 2 and result.stderr.startswith(RECHECK_MARKER)
+    edit["tool_input"]["new_string"] = "Little"
+    assert run_hook(ws, "recheck_hook.py", edit, "pre").returncode == 0
+
+
+def test_recheck_hook_pre_edit_replace_all_is_passed_on(ws):
+    (ws / STATE).write_text("a a\n", encoding="utf-8")
+    edit = {"tool_name": "Edit", "tool_input": {"file_path": str(ws / STATE), "old_string": "a", "new_string": "b"}}
+    assert run_hook(ws, "recheck_hook.py", edit, "pre").returncode == 2  # two matches, replace_all unset
+    edit["tool_input"]["replace_all"] = True
+    assert run_hook(ws, "recheck_hook.py", edit, "pre").returncode == 0
+
+
+def test_recheck_hook_pre_blocks_notebooks(ws):
+    payload = {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": str(ws / "x.ipynb"), "new_source": "1"}}
+    result = run_hook(ws, "recheck_hook.py", payload, "pre")
+    assert result.returncode == 2
+    assert result.stderr.startswith(RECHECK_MARKER)
+    assert "notebooks can't be checked; write markdown instead" in result.stderr
+
+
+def test_recheck_hook_ignores_other_tools(ws):
+    payload = {"tool_name": "Read", "tool_input": {"file_path": str(ws / STATE)}}
+    for mode in ("pre", "post"):
+        result = run_hook(ws, "recheck_hook.py", payload, mode)
+        assert result.returncode == 0 and result.stderr == ""
+
+
+def test_recheck_hook_post_reports(ws):
+    (ws / STATE).write_text(WRONG, encoding="utf-8")
+    payload = {"tool_name": "Edit", "tool_input": {"file_path": str(ws / STATE)}}
+    result = run_hook(ws, "recheck_hook.py", payload, "post")
+    assert result.returncode == 2
+    assert result.stderr.splitlines()[0] == RECHECK_MARKER
+    assert "$1,234.00" in result.stderr
+    (ws / STATE).write_text(CLEAN, encoding="utf-8")
+    clean = run_hook(ws, "recheck_hook.py", payload, "post")
+    assert clean.returncode == 0 and clean.stderr == "" and clean.stdout == ""
+
+
+def test_recheck_hook_missing_module_blocks(ws):
+    shutil.rmtree(ws / ".tax-advisor")
+    result = run_hook(ws, "recheck_hook.py", write(ws / STATE, CLEAN), "pre")
+    assert result.returncode == 2
+    assert result.stderr.startswith(RECHECK_MARKER)
+
+
+@pytest.mark.parametrize("mode", [None, "bogus"])
+def test_recheck_hook_bad_mode_blocks(ws, mode):
+    args = () if mode is None else (mode,)
+    result = run_hook(ws, "recheck_hook.py", write(ws / STATE, CLEAN), *args)
+    assert result.returncode == 2 and result.stderr.startswith(RECHECK_MARKER)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"tool_name": "Write", "tool_input": {"file_path": "x.md"}},
+        {"tool_name": "Write", "tool_input": {"content": "x"}},
+        {"tool_name": "Write", "tool_input": {"file_path": "", "content": "x"}},
+        {"tool_name": "Write", "tool_input": {"file_path": 3, "content": "x"}},
+        {"tool_name": "Write", "tool_input": {"file_path": "x.md", "content": 3}},
+        {"tool_name": "Edit", "tool_input": {"file_path": "x.md", "old_string": "a"}},
+        {"tool_name": "Edit", "tool_input": {"file_path": "x.md", "old_string": "", "new_string": "b"}},
+        {"tool_name": "Write", "tool_input": []},
+        {"tool_name": "Write"},
+        {"tool_input": {}},
+        [],
+    ],
+)
+def test_recheck_hook_pre_blocks_malformed_input(ws, payload):
+    result = run_hook(ws, "recheck_hook.py", payload, "pre")
+    assert result.returncode == 2 and result.stderr.startswith(RECHECK_MARKER)
+
+
+@pytest.mark.parametrize("raw", ["", "not json", "null"])
+@pytest.mark.parametrize("mode", ["pre", "post"])
+def test_recheck_hook_unreadable_stdin_blocks(ws, mode, raw):
+    result = run_hook(ws, "recheck_hook.py", None, mode, raw=raw)
+    assert result.returncode == 2 and result.stderr.startswith(RECHECK_MARKER)
+
+
+def test_recheck_hook_non_list_result_blocks(ws):
+    (ws / ".tax-advisor" / "taxcalc_recheck.py").write_text(
+        "class Change:\n    def __init__(self, **kw):\n        pass\n\n\ndef recheck(root, changes):\n    return None\n",
+        encoding="utf-8",
+    )
+    result = run_hook(ws, "recheck_hook.py", write(ws / STATE, CLEAN), "pre")
+    assert result.returncode == 2 and result.stderr.startswith(RECHECK_MARKER)
+
+
+def test_recheck_hook_exception_blocks(ws):
+    (ws / ".tax-advisor" / "taxcalc_recheck.py").write_text(
+        "class Change:\n    def __init__(self, **kw):\n        pass\n\n\ndef recheck(root, changes):\n    raise RuntimeError('boom')\n",
+        encoding="utf-8",
+    )
+    result = run_hook(ws, "recheck_hook.py", write(ws / STATE, CLEAN), "pre")
+    assert result.returncode == 2 and result.stderr.startswith(RECHECK_MARKER)
+
+
+def test_hooks_have_python38_guard():
+    for name in ("recheck_hook.py", "mcp_gate.py"):
+        text = (HOOKS / name).read_text(encoding="utf-8")
+        assert "sys.version_info < (3, 8)" in text, name

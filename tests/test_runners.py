@@ -127,7 +127,11 @@ def write_allow(ws, allow):
 
 def test_approved_tools_are_exactly_the_agents_tool_allowlist():
     assert claude.APPROVED_TOOLS == frozenset(
-        {"Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "Skill"}
+        {
+            "Read", "Write", "Edit", "Glob", "Grep", "WebFetch", "WebSearch", "Skill",
+            "mcp__taxcalc__arithmetic", "mcp__taxcalc__capital_loss_carryover",
+            "mcp__taxcalc__basis_rollforward", "mcp__taxcalc__refund_deadline",
+        }
     )
     assert claude.APPROVED_TOOLS == agent_frontmatter_tools()
 

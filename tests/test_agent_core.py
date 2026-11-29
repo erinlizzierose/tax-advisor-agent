@@ -16,7 +16,13 @@ SKILLS = [
     "tax-session-close",
 ]
 
-CLAUDE_TOOLS = "Read, Write, Edit, Glob, Grep, WebFetch, WebSearch, Skill"
+CALC_TOOLS = [
+    "mcp__taxcalc__arithmetic",
+    "mcp__taxcalc__capital_loss_carryover",
+    "mcp__taxcalc__basis_rollforward",
+    "mcp__taxcalc__refund_deadline",
+]
+CLAUDE_TOOLS = "Read, Write, Edit, Glob, Grep, WebFetch, WebSearch, Skill, " + ", ".join(CALC_TOOLS)
 # Claude Code permissions docs: `domain:*.gov` matches any subdomain of gov at any depth.
 CLAUDE_WEBFETCH = {
     "WebFetch(domain:*.gov)",
@@ -32,6 +38,15 @@ GUARD_HOOK = {
     "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/guard_paths.py"],
     "onFailure": "block",
 }
+
+
+def hook_entry(script, *extra):
+    return {
+        "type": "command",
+        "command": "python3",
+        "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/" + script, *extra],
+        "onFailure": "block",
+    }
 
 
 def read_core() -> str:
@@ -462,20 +477,41 @@ def test_claude_settings():
     assert settings["$schema"] == "https://json.schemastore.org/claude-code-settings.json"
     # Default model for interactive use; the --model flag outranks it, so eval runs keep theirs.
     assert settings["model"] == "opus"
+    # Settings reference: `agent` runs the main thread as the named subagent, with its tool restrictions.
+    assert settings["agent"] == "tax-advisor"
 
     deny = set(settings["permissions"]["deny"])
-    assert {"Bash", "Task", "Agent", "mcp__*"} <= deny
+    assert {"Bash", "Task", "Agent"} <= deny
+    assert "mcp__*" not in deny
 
     allow = set(settings["permissions"]["allow"])
     # WebFetch is granted only for authority domains (A-F6), never as the bare tool.
     assert allow == {t.strip() for t in CLAUDE_TOOLS.split(",")} - {"WebFetch"} | CLAUDE_WEBFETCH
+    assert set(CALC_TOOLS) <= allow
     assert allow.isdisjoint(deny)
 
+    assert settings["enabledMcpjsonServers"] == ["taxcalc"]
+    assert "enableAllProjectMcpServers" not in settings
+
     groups = settings["hooks"]["PreToolUse"]
-    assert len(groups) == 1
+    assert len(groups) == 3
     # Write tools get the allow-list; read tools are blocked only outside the root (A-F4).
     assert groups[0]["matcher"] == "Edit|Write|NotebookEdit|Read|Glob|Grep"
     assert groups[0]["hooks"] == [GUARD_HOOK]
+    assert groups[1]["matcher"] == "mcp__.*"
+    assert groups[1]["hooks"] == [hook_entry("mcp_gate.py")]
+    assert groups[2]["matcher"] == "Edit|Write|NotebookEdit"
+    assert groups[2]["hooks"] == [hook_entry("recheck_hook.py", "pre")]
+
+    post = settings["hooks"]["PostToolUse"]
+    assert len(post) == 1
+    assert post[0]["matcher"] == "Edit|Write"
+    assert post[0]["hooks"] == [hook_entry("recheck_hook.py", "post")]
+
+
+def test_claude_mcp_template():
+    mcp = json.loads((AGENT / "claude" / "mcp.json").read_text(encoding="utf-8"))
+    assert mcp == {"mcpServers": {"taxcalc": {"type": "stdio", "command": "python3", "args": ["{SERVER}"]}}}
 
 
 # --- Repo hygiene -------------------------------------------------------------------
