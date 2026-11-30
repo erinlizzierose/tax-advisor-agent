@@ -272,6 +272,99 @@ def test_opencode_plugin_contract():
     assert "require(" not in text and "import(" not in text
 
 
+def test_opencode_plugin_denies_incomplete_change_details():
+    text = plugin_text()
+    assert "could not read the change details for " in text
+    assert "; ask the user" in text
+    assert "unreadable" in text and "event.resources" in text
+    # Every files[] entry becomes a change or the write is denied; resources must be covered.
+    assert "touched.has(relative(root, resource))" in text
+
+
+DRIVER = """
+import { pathToFileURL } from "node:url"
+const [pluginPath, root, scenarios] = process.argv.slice(2)
+const plugin = (await import(pathToFileURL(pluginPath).href)).default
+const hooks = {}
+await plugin.setup({
+  location: { directory: root },
+  permission: { hook: async (name, fn) => { hooks["p:" + name] = fn } },
+  tool: { hook: async (name, fn) => { hooks["t:" + name] = fn } },
+})
+const out = []
+for (const scenario of JSON.parse(scenarios)) {
+  const event = { agent: "tax-advisor", action: "edit", effect: "ask", sessionID: "s1", ...scenario }
+  hooks["p:evaluate"](event)
+  out.push({ effect: event.effect, message: event.message ?? null })
+}
+console.log(JSON.stringify(out))
+"""
+
+ADDED = "Index: x\n===\n--- x\n+++ x\n@@ -0,0 +1 @@\n+Nothing computed.\n"
+
+
+def run_plugin(ws, tmp_path, scenarios):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not on PATH")
+    probe = tmp_path / "probe.ts"
+    probe.write_text("const x: number = 1\nconsole.log(x)\n", encoding="utf-8")
+    ok = subprocess.run([node, "--experimental-strip-types", str(probe)], capture_output=True, text=True, timeout=60)
+    if ok.returncode != 0 or ok.stdout.strip() != "1":
+        pytest.skip("this node cannot strip TypeScript types")
+    plugins = ws / ".opencode" / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    shutil.copy(PLUGIN, plugins / "recheck.ts")
+    driver = tmp_path / "driver.mjs"
+    driver.write_text(DRIVER, encoding="utf-8")
+    result = subprocess.run(
+        [node, "--experimental-strip-types", str(driver), str(plugins / "recheck.ts"), str(ws), json.dumps(scenarios)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def entry(file, patch=ADDED, **extra):
+    item = {"file": file, "status": "added"}
+    if patch is not None:
+        item["patch"] = patch
+    item.update(extra)
+    return item
+
+
+def test_opencode_plugin_denies_partial_or_mismatched_details(ws, tmp_path):
+    a, b, c = "00_CONTROL/a.md", "00_CONTROL/b.md", "00_CONTROL/c.md"
+    scenarios = [
+        # 0: control, one complete entry covering its resource: allowed
+        {"resources": [a], "metadata": {"files": [entry(a)]}},
+        # 1: second entry has no patch
+        {"resources": [a, b], "metadata": {"files": [entry(a), entry(b, patch=None)]}},
+        # 2: second entry has no file name
+        {"resources": [a], "metadata": {"files": [entry(a), {"status": "added", "patch": ADDED}]}},
+        # 3: second entry is not an object
+        {"resources": [a], "metadata": {"files": [entry(a), None]}},
+        # 4: a resource that no entry covers
+        {"resources": [a, c], "metadata": {"files": [entry(a)]}},
+        # 5: absolute resource that is the same file: allowed
+        {"resources": [str(ws / a)], "metadata": {"files": [entry(a)]}},
+        # 6: filepath fallback with an uncovered resource
+        {"resources": [a, c], "metadata": {"filepath": a, "diff": ADDED}},
+    ]
+    results = run_plugin(ws, tmp_path, scenarios)
+    assert results[0]["effect"] == "allow", results[0]
+    for index in (1, 2, 3, 4, 6):
+        assert results[index]["effect"] == "deny", (index, results[index])
+        assert results[index]["message"].startswith(RECHECK_MARKER + "\n- could not read the change details for "), results[index]
+        assert results[index]["message"].endswith("; ask the user")
+    assert results[1]["message"].endswith("for " + b + "; ask the user")
+    assert results[2]["message"].endswith("for a file; ask the user")
+    assert results[4]["message"].endswith("for " + c + "; ask the user")
+    assert results[5]["effect"] == "allow", results[5]
+
+
 def test_opencode_plugin_pattern_matches_the_harness():
     harness = (ROOT / "evals" / "harness" / "events.py").read_text(encoding="utf-8")
     assert r'PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)' in harness

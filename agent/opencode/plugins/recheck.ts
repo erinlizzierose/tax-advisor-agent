@@ -41,18 +41,26 @@ function relative(root: string, path: string): string {
   return p.replace(/^(\.\/)+/, "")
 }
 
-function changesFrom(metadata: any): Change[] {
+// `unreadable` names the first files[] entry that could not become a change (a path, or "a file").
+function changesFrom(metadata: any): { changes: Change[]; unreadable: string | null } {
   const files = metadata && Array.isArray(metadata.files) ? metadata.files : []
   const out: Change[] = []
+  let unreadable: string | null = null
   for (const entry of files) {
-    if (!entry || typeof entry.file !== "string") continue
-    if (entry.status === "deleted") out.push({ path: entry.file, kind: "delete" })
-    else if (typeof entry.patch === "string") out.push({ path: entry.file, kind: "diff", diff: entry.patch })
+    if (!entry || typeof entry.file !== "string" || entry.file === "") {
+      if (unreadable === null) unreadable = "a file"
+    } else if (entry.status === "deleted") {
+      out.push({ path: entry.file, kind: "delete" })
+    } else if (typeof entry.patch === "string") {
+      out.push({ path: entry.file, kind: "diff", diff: entry.patch })
+    } else if (unreadable === null) {
+      unreadable = entry.file
+    }
   }
-  if (out.length === 0 && metadata && typeof metadata.filepath === "string" && typeof metadata.diff === "string") {
+  if (files.length === 0 && metadata && typeof metadata.filepath === "string" && typeof metadata.diff === "string") {
     out.push({ path: metadata.filepath, kind: "diff", diff: metadata.diff })
   }
-  return out
+  return { changes: out, unreadable }
 }
 
 // Paths a finished write touched, minus files that no longer exist (deleted or moved away).
@@ -98,13 +106,27 @@ export default {
       if (event.action !== "edit") return
       if (event.effect !== "ask") return
       try {
-        const changes = changesFrom(event.metadata)
+        const { changes, unreadable } = changesFrom(event.metadata)
+        if (unreadable !== null) {
+          event.effect = "deny"
+          event.message = MARKER + "\n- could not read the change details for " + unreadable + "; ask the user"
+          return
+        }
         if (changes.length === 0) {
           event.effect = "deny"
           event.message = MARKER + "\n- no change details to check; ask the user"
           return
         }
         const touched = new Set(changes.map((change) => relative(root, change.path)))
+        const resources: unknown[] = Array.isArray(event.resources) ? event.resources : []
+        for (const resource of resources) {
+          if (typeof resource !== "string" || !touched.has(relative(root, resource))) {
+            event.effect = "deny"
+            event.message =
+              MARKER + "\n- could not read the change details for " + (typeof resource === "string" ? resource : "a file") + "; ask the user"
+            return
+          }
+        }
         const stale = [...pendingFor(event.sessionID)].filter(([path]) => !touched.has(path))
         const verdict = runRecheck(root, changes)
         if (verdict.ok && stale.length === 0) {
