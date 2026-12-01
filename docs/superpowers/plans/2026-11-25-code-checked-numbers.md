@@ -224,8 +224,9 @@
 - [ ] **Step 1: Write the failing tests:**
   - `test_basis_rollforward`: opening `"400000"`, additions `[{"label": "closing costs", "amount": "1700"}]`, no reductions → `{"closing": "401700"}`.
   - `test_basis_below_zero`: opening `"1000"`, one reduction of `"1500"` → `CalcError` whose message contains `"500"`.
-  - `test_deadline_sample_household`: filing `"2023-10-12"`, due `"2023-04-18"`, payments `[{"date": "2023-01-15", "kind": "withholding"}]`, holidays `[{"date": "2026-10-12", "name": "Columbus Day"}]`. Expected: `unadjusted_deadline` `"2026-10-12"`, `final_deadline` `"2026-10-13"`, `two_year_date` `"2025-04-18"`.
-  - `test_deadline_early_return_6513a`: filing `"2023-02-01"`, due `"2023-04-18"`, no holidays → deemed filing `"2023-04-18"`; the deadline is `"2026-04-20"`, because 2026-04-18 is a Saturday.
+  - `test_deadline_sample_household`: filing `"2023-10-12"`, due `"2023-04-15"`, payments `[{"date": "2023-01-15", "kind": "withholding"}]`, holidays `[{"date": "2026-10-12", "name": "Columbus Day"}]`. Expected: `unadjusted_deadline` `"2026-10-12"`, `final_deadline` `"2026-10-13"`, `two_year_date` `"2025-04-15"`.
+  - `test_deadline_early_return_6513a`: filing `"2023-02-01"`, due `"2023-04-15"`, no holidays → deemed filing `"2023-04-15"`; the deadline is `"2026-04-15"`.
+  - `due_date` is the statutory last day, the 15th day of the fourth month, without extension and NOT moved by §7503 (§6513(a),(b)(1); Rev. Rul. 2003-41). A `due_date` whose day isn't 15 raises `CalcError`. (Corrected 2026-11-28: the first version of this plan used the §7503-shifted 2023-04-18.)
   - `test_deadline_two_year_rule_wins`: a payment dated `"2025-06-02"` with an earlier filing → the two-year date `"2027-06-02"` is the unadjusted deadline.
   - `test_deadline_holiday_after_weekend`: the unadjusted day falls on a Saturday, and the Monday is a listed holiday → the deadline is the Tuesday.
   - `test_deadline_flags_need_review`: `flags=["timely_mailing"]` → status `"needs_review"` and `final_deadline` `""`.
