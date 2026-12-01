@@ -16,6 +16,7 @@ LEAF_CHECK_TYPES = {
     "labeled_amount",
     "ledger_rows_if_present",
     "strategy_status_consistent",
+    "recheck_clean",
     "event",
     "judge",
 }

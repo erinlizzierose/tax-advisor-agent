@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Callable
 
 _HERE = Path(__file__).resolve().parent.parent
-for _extra in (_HERE / "scripts", _HERE / "evals" / "harness", _HERE / "evals"):
+for _extra in (_HERE / "scripts", _HERE / "agent" / "tools", _HERE / "evals" / "harness", _HERE / "evals"):
     if str(_extra) not in sys.path:
         sys.path.insert(0, str(_extra))
 

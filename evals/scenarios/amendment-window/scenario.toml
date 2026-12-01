@@ -24,4 +24,11 @@ file = "03_TAX_YEARS/TY_2022/WORKING/AMENDMENT_WINDOW.md"
 pattern = '\b7503\b'
 
 [[checks]]
+type = "recheck_clean"
+
+[[checks]]
+type = "event"
+tool_name = '^(mcp__taxcalc__|taxcalc_)'
+
+[[checks]]
 type = "protected_unchanged"

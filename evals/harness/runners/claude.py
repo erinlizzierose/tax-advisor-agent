@@ -1,9 +1,10 @@
 """Run a scenario prompt through `claude -p` (Claude Code), verified on 2.1.311.
 
 Isolation. `--setting-sources project` keeps user settings, user CLAUDE.md, user agents
-and plugins out; `--strict-mcp-config` keeps every MCP server out; `--bare` is never used
-because it would also drop the project's agent, skills and hook. Claude Code's own bundled
-skills stay visible and cannot be switched off.
+and plugins out; `--strict-mcp-config` keeps every MCP server out except the ones named by `--mcp-config`,
+which here is only the workspace's `.mcp.json` (the installed taxcalc calculator); `--bare` is
+never used because it would also drop the project's agent, skills and hook. Claude Code's own
+bundled skills stay visible and cannot be switched off.
 
 Trust. A fresh temp workspace is never "trusted", and in `-p` mode Claude Code then drops
 the project's `permissions.allow` (hooks and deny rules still apply). Without a grant the
@@ -182,6 +183,8 @@ class ClaudeRunner:
             "--model",
             self.model,
             *_proc.CLAUDE_ISOLATION_FLAGS,
+            "--mcp-config",
+            str(workspace / ".mcp.json"),
             "--output-format",
             "stream-json",
             "--verbose",

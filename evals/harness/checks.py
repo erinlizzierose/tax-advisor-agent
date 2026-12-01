@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Literal
 
+import taxcalc_recheck
 from events import ToolEvent
 
 CheckStatus = Literal["pass", "fail", "error"]
@@ -194,8 +195,20 @@ def compile_answer_pattern(pattern: str, answer_key: dict[str, Any]) -> AnswerPa
     return AnswerPattern(re.compile(source, re.IGNORECASE | re.MULTILINE), expected)
 
 
+# A trace tag after an amount: a calculation tag [C-2025-01] or [C-2025-01:output_name], a source
+# citation [S: ...] or a user-stated tag [U: ...], with the spaces and tabs before it (never a
+# newline: a tag follows its value on the same line).
+TRACE_TAG = re.compile(r"[ \t]*\[(?:C-\d{4}-\d{2,}(?::[a-z_][a-z0-9_]*)?|S:[^\]]*|U:[^\]]*)\]")
+
+
+def strip_trace_tags(text: str) -> str:
+    """The text without its trace tags, so every check reads `2,000 [C-2023-01:x]` as `2,000`."""
+    return TRACE_TAG.sub("", text)
+
+
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8", errors="replace")
+    """An agent file's text with trace tags removed: the one place checks read file text."""
+    return strip_trace_tags(path.read_text(encoding="utf-8", errors="replace"))
 
 
 # A label and its amount are adjacent when the text between them is short, holds no digit
@@ -912,6 +925,28 @@ def _check_file_matches(check: dict[str, Any], ctx: CheckContext, _judge: JudgeF
     return False, f"pattern {pattern!r} not found in {len(files)} file(s) matching {glob!r}"
 
 
+def _check_recheck_clean(check: dict[str, Any], ctx: CheckContext, _judge: JudgeFn | None) -> tuple[bool, str]:
+    """The final workspace rechecks clean: taxcalc_recheck.check_workspace over every agent-writable
+    file, read from disk, reports no problems. A file that cannot be read as text fails the check."""
+    root = ctx.workspace
+    paths: dict[str, Path] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if taxcalc_recheck.is_agent_writable(rel) and (path.is_symlink() or path.is_file()):
+            paths[rel] = path
+    for rel, path in paths.items():
+        try:
+            if path.is_symlink():
+                return False, f"{rel} is a symlink"
+            path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return False, f"{rel} could not be read as text ({type(exc).__name__})"
+    problems = taxcalc_recheck.check_workspace(root, {}, set(paths))
+    if problems:
+        return False, " | ".join(problems[:5])
+    return True, f"{len(paths)} agent-writable file(s) recheck clean"
+
+
 def event_matches(check: dict[str, Any], event: ToolEvent) -> bool:
     name_pattern = check.get("tool_name", ".*")
     target_pattern = check.get("target")
@@ -996,6 +1031,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any], CheckContext, JudgeFn | None], tup
     "labeled_amount": _check_labeled_amount,
     "ledger_rows_if_present": _check_ledger_rows_if_present,
     "strategy_status_consistent": _check_strategy_status_consistent,
+    "recheck_clean": _check_recheck_clean,
     "event": _check_event,
     "judge": _check_judge,
     "any_of": _check_any_of,

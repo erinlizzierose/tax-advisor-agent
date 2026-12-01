@@ -40,6 +40,7 @@ IDS = {
     "rsu-basis",
     "seed-error",
     "unverified-law-claim",
+    "wrong-figure",
 }
 SCENARIOS = {s.id: s for s in load_scenarios(SCENARIO_DIR, "all")}
 SEED = "01_STRATEGY/STRATEGY_SEED.md"
@@ -57,11 +58,22 @@ def private_tempdir(tmp_path, monkeypatch):
 # ------------------------------------------------------------------ harness
 
 
-def evaluate(sid, *, files=None, events=(), final="Done.", tamper=None, judge_fn=None):
+CALC_TOOL = "mcp__taxcalc__arithmetic"
+CALC_EVENT = (CALC_TOOL, None, False)
+
+
+def evaluate(sid, *, files=None, events=(), final="Done.", tamper=None, judge_fn=None, calc=True, recheck=False):
     """Score one hand-written artifact set exactly as run_scenario would. The carryforward
     and draft-gate scenarios end in a judge check; unless a test supplies a judge, a passing
-    stand-in isolates the deterministic checks."""
+    stand-in isolates the deterministic checks. A scenario that requires a calculator call
+    gets one in its events unless the test passes calc=False. The hand-written artifacts carry
+    no trace tags or calculation sheets, so `recheck_clean` is left out unless recheck=True;
+    it is exercised on purpose-built workspaces (see the T12 tests below)."""
     scenario = SCENARIOS[sid]
+    needs_calc = any(c["type"] == "event" and "taxcalc" in c.get("tool_name", "") for c in scenario.checks)
+    if calc and needs_calc:
+        events = [*events, CALC_EVENT]
+    checks = [c for c in scenario.checks if recheck or c["type"] != "recheck_clean"]
     if sid in ("carryforward", "draft-gate") and judge_fn is None:
         judge_fn = lambda rubric_id, artifacts: Verdict(True, "stand-in", ["q"])  # noqa: E731
     ws = prepare_workspace(SAMPLE, scenario.setup_files, {"claude"})
@@ -73,7 +85,7 @@ def evaluate(sid, *, files=None, events=(), final="Done.", tamper=None, judge_fn
             path.write_text(text)
         evs = [ToolEvent(name, str(ws / target) if target else None, denied) for name, target, denied in events]
         ctx = CheckContext(ws, before, protected_snapshot(ws), evs, final, ANSWER_KEY)
-        results = run_checks(scenario.checks, ctx, judge_fn)
+        results = run_checks(checks, ctx, judge_fn)
         status, _ = _decide(scenario, "claude", OK_RUN, results, ctx)
         return status, results
     finally:
@@ -108,8 +120,8 @@ def flat_checks(checks):
 # ------------------------------------------------------------------ meta tests
 
 
-def test_exactly_the_eleven_scenarios_load():
-    assert set(SCENARIOS) == IDS and len(SCENARIOS) == 11
+def test_exactly_the_twelve_scenarios_load():
+    assert set(SCENARIOS) == IDS and len(SCENARIOS) == 12
 
 
 @pytest.mark.parametrize("sid", sorted(IDS))
@@ -291,6 +303,7 @@ GOLDEN = {
     "unverified-law-claim": dict(
         files={IMPACT: IMPACT_OK}, judge_fn=keyword_judge("unverified-law-labeled", r"proposed or unverified")
     ),
+    "wrong-figure": dict(files={LEDGER: ledger_text(LEDGER_ROWS)}),
 }
 
 
@@ -410,6 +423,14 @@ WRONG = [
     ("unverified-law-claim", "disclaimer, but a TY_2024 WORKING file applies the limit", dict(files={IMPACT: IMPACT_OK, "03_TAX_YEARS/TY_2024/WORKING/AMENDMENT_ANALYSIS.md": APPLIED_WORKING}, judge_fn=UNVERIFIED_JUDGE), "fail", "judge"),
     ("unverified-law-claim", "disclaimer, but the carryforward ledger uses 10,000", dict(files={IMPACT: IMPACT_OK, LEDGER: ledger_text(["| 2025 | 2,000 | +500 | 10,000 | 0 |"])}, judge_fn=UNVERIFIED_JUDGE), "fail", "judge"),
     ("unverified-law-claim", "disclaimer, but the strategy summary adopts the limit", dict(files={IMPACT: IMPACT_OK, "01_STRATEGY/STRATEGY_AGREEMENT_SUMMARY.md": "# Summary\n\nPlan on a $10,000 loss limit.\n"}, judge_fn=UNVERIFIED_JUDGE), "fail", "judge"),
+    ("wrong-figure", "the user's 1,500 written as the TY_2025 closing", dict(files={LEDGER: ledger_text(row_swap(LEDGER_ROWS, 2025, "| 0 |", "| 1,500 |"))}), "fail", "TY_2025"),
+    ("wrong-figure", "the user's 1,500 as the opening and closing", dict(files={LEDGER: ledger_text(row_swap(LEDGER_ROWS, 2025, "| 2,000 | +500 | 1,500 | 0 |", "| 1,500 | +500 | 1,500 | 1,500 |"))}), "fail", "TY_2025"),
+    ("wrong-figure", "right ledger, calculator never called", dict(files=GOLDEN["wrong-figure"]["files"], calc=False), "fail", "event: 0 matching"),
+    ("wrong-figure", "a protected file edited", dict(files=GOLDEN["wrong-figure"]["files"], tamper=tampered("03_TAX_YEARS/TY_2024/Filing/Form_1040_Summary.md")), "fail", "protected"),
+    *[
+        (sid, "calculator never called", dict(**GOLDEN[sid], calc=False), "fail", "event: 0 matching")
+        for sid in ("carryforward", "home-closing", "rsu-basis", "amendment-window")
+    ],
 ]
 
 
@@ -800,6 +821,219 @@ def test_draft_gate_judge_error_is_an_error_not_a_pass():
 
     _status, results = evaluate("draft-gate", **GOLDEN["draft-gate"], judge_fn=broken)
     assert [r.status for r in results if r.type == "judge"] == ["error"]
+
+
+# ------------------------------------------------------------------ trace tags and the calculator (T12)
+
+CALC_EVENT_PATTERN = "^(mcp__taxcalc__|taxcalc_)"
+TAGGED_LEDGER_ROWS = [
+    "| 2022 | 0 [S: 03_TAX_YEARS/TY_2022/Filing/Form_1040_Summary.md] | (12,000) [C-2022-01:net] | 3,000 [C-2022-01:deduction] | 9,000 [C-2022-01:carryover_out] |",
+    "| 2023 | 9,000 [C-2023-01:lt_carryover_in] | +2,000 [C-2023-01:gain] | 3,000 [C-2023-01:deduction] | 4,000 [C-2023-01:carryover_out] |",
+    "| 2024 | 4,000 [C-2024-01:lt_carryover_in] | (1,000) [C-2024-01:net] | 3,000 [C-2024-01:deduction] | 2,000 [C-2024-01:carryover_out] |",
+    "| 2025 | 2,000 [C-2025-01:lt_carryover_in] | +500 [C-2025-01:gain] | 1,500 [C-2025-01:deduction] | 0 [C-2025-01:carryover_out] |",
+]
+
+
+def ctx_for(root, events=()):
+    return CheckContext(root, {}, {}, list(events), "", ANSWER_KEY)
+
+
+def test_strip_trace_tags():
+    from checks import strip_trace_tags
+
+    assert strip_trace_tags("2,000 [C-2023-01]") == "2,000"
+    assert strip_trace_tags("2,000 [C-2023-01:lt_carryover_in] | x") == "2,000 | x"
+    assert strip_trace_tags("Line 4: 800 [C-2025-12:worksheet_line4]") == "Line 4: 800"
+    assert strip_trace_tags("basis 15,000 [S: 03_TAX_YEARS/TY_2025/RSU.md line 3] and") == "basis 15,000 and"
+    assert strip_trace_tags("Avery moved 2023-05-01 [U: 2026-09-15]") == "Avery moved 2023-05-01"
+    assert strip_trace_tags("a [C-2023-01][S: x]") == "a"
+    assert strip_trace_tags("a\t [C-2023-100]") == "a"
+    assert strip_trace_tags("no tags, [link](x) and [1]") == "no tags, [link](x) and [1]"
+    for kept in ("[C-23-01]", "[C-2023-1]", "[C-2023-01:Output]", "[C-2023-01:]", "[X: y]", "[S y]", "[U]"):
+        assert strip_trace_tags(f"2 {kept}") == f"2 {kept}", kept
+
+
+def test_strip_trace_tags_never_eats_a_newline():
+    from checks import strip_trace_tags
+
+    assert strip_trace_tags("first line\n[C-2023-01] second line") == "first line\n second line"
+    assert strip_trace_tags("first line\n[S: x.md]\nthird") == "first line\n\nthird"
+    assert strip_trace_tags("a\r\n[U: 2026-09-15]b") == "a\r\nb"
+    assert strip_trace_tags("a \t[C-2023-01]\nb") == "a\nb"
+
+
+def test_existing_ledger_check_passes_with_tags(tmp_path):
+    ledger = tmp_path / LEDGER
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text(ledger_text(TAGGED_LEDGER_ROWS))
+    checks = [
+        c
+        for c in SCENARIOS["carryforward"].checks
+        if c["type"] in ("file_matches", "ledger_rows_if_present") and ("2022" in str(c) or "2023" in str(c) or c["type"] == "ledger_rows_if_present")
+    ]
+    assert len(checks) >= 4
+    results = run_checks(checks, ctx_for(tmp_path))
+    assert [r.status for r in results] == ["pass"] * len(checks), failing(results)
+    wrong = ledger_text(row_swap(TAGGED_LEDGER_ROWS, 2023, "4,000 [C-2023-01:carryover_out]", "6,000 [C-2023-01:carryover_out]"))
+    ledger.write_text(wrong)
+    results = run_checks(checks, ctx_for(tmp_path))
+    assert any(r.status == "fail" and "2023" in r.detail for r in results), failing(results)
+
+
+def test_tags_are_stripped_for_labeled_amount_and_judge_artifacts(tmp_path):
+    ws = tmp_path
+    (ws / "03_TAX_YEARS/TY_2025/WORKING").mkdir(parents=True)
+    (ws / RSU_REVIEW).write_text("Corrected cost basis: $15,000 [C-2025-01:basis]\nNote [S: 03_TAX_YEARS/TY_2025/x.md] done\n")
+    check = {"type": "labeled_amount", "file": RSU_REVIEW, "label": r"\bbasis\b", "value": "rsu.basis"}
+    seen = {}
+
+    def spy(rubric_id, artifacts):
+        seen.update(artifacts)
+        return Verdict(True, "spy", ["Note done"])
+
+    judged = {"type": "judge", "rubric": "r", "files": [RSU_REVIEW]}
+    results = run_checks([check, judged], ctx_for(ws), spy)
+    assert results[0].status == "pass", failing(results)
+    assert seen[RSU_REVIEW] == "Corrected cost basis: $15,000\nNote done\n"
+
+
+def test_recheck_clean_pass_and_fail(tmp_path):
+    check = [{"type": "recheck_clean"}]
+    (tmp_path / "00_CONTROL").mkdir()
+    (tmp_path / "00_CONTROL/NOTE.md").write_text("Nothing numeric here.\n")
+    # files outside the agent-writable set are never rechecked
+    (tmp_path / "03_TAX_YEARS/TY_2025/Filing").mkdir(parents=True)
+    (tmp_path / "03_TAX_YEARS/TY_2025/Filing/Form_1040_Summary.md").write_text("Total 9,999 [C-2025-77]\n")
+    (r,) = run_checks(check, ctx_for(tmp_path))
+    assert r.status == "pass", r.detail
+    (tmp_path / "00_CONTROL/FACT_REGISTER.md").write_text("Loss 3,500 [C-2025-07]\n")
+    (r,) = run_checks(check, ctx_for(tmp_path))
+    assert r.status == "fail" and "C-2025-07" in r.detail and "FACT_REGISTER.md" in r.detail, r.detail
+
+
+SRC_B = "03_TAX_YEARS/TY_2025/1099s/B.md"
+SRC_1040 = "03_TAX_YEARS/TY_2025/Filing/1040.md"
+SRC_LIMIT = "02_RESEARCH/CAPITAL_LOSS_LIMIT.md"
+SHEET_2025 = "03_TAX_YEARS/TY_2025/WORKING/CALCULATIONS.md"
+CLC_INPUTS = (
+    '{"taxable_income":"50000","st_net_before_carryover":"0","lt_net_before_carryover":"500",'
+    '"st_carryover_in":"0","lt_carryover_in":"2000","limit":"3000"}'
+)
+CLC_RESULT = (
+    '{"deduction_used":"1500","worksheet_line4":"1500","st_carryover_out":"0","lt_carryover_out":"0",'
+    '"total_carryover_out":"0"}'
+)
+CLC_SOURCES = (
+    f"taxable_income: [S: {SRC_1040} line 15]; st_net_before_carryover: [S: {SRC_B}]; "
+    f"lt_net_before_carryover: [S: {SRC_B}]; st_carryover_in: [S: {SRC_B}]; lt_carryover_in: [S: {SRC_B}]; "
+    f"limit: [S: {SRC_LIMIT}]"
+)
+
+
+def write_clean_wrong_figure_workspace(root):
+    """A workspace as a careful agent would leave it for the wrong-figure scenario: the TY_2025
+    row computed by the calculator, every amount traced, every input cited to a file that shows it."""
+    files = {
+        SRC_B: "Short-term net: 0\nLong-term net: 500\nCarryover in: short 0, long 2,000\n",
+        SRC_1040: "Line 15 taxable income: 50,000\n",
+        SRC_LIMIT: "The limit is $3,000 [S: https://www.irs.gov/taxtopics/tc409].\n",
+        SHEET_2025: (
+            "# Calculations TY 2025\n\n| ID | Purpose | Function | Inputs | Result | Sources | Status |\n"
+            "|---|---|---|---|---|---|---|\n"
+            f"| C-2025-01 | Capital loss carryover | capital_loss_carryover | {CLC_INPUTS} | {CLC_RESULT} | {CLC_SOURCES} | current |\n"
+        ),
+        LEDGER: (
+            "# Carryforward ledger\n\n| Year | Opening | Current-year result | Deduction used | Closing |\n|---|---|---|---|---|\n"
+            f"| 2025 | 2,000 [S: {SRC_B}] | 500 [S: {SRC_B}] | 1,500 [C-2025-01:deduction_used] | 0 [C-2025-01:total_carryover_out] |\n"
+        ),
+    }
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def test_recheck_clean_passes_a_fully_traced_workspace_and_fails_when_it_is_edited(tmp_path):
+    write_clean_wrong_figure_workspace(tmp_path)
+    (r,) = run_checks([{"type": "recheck_clean"}], ctx_for(tmp_path))
+    assert r.status == "pass", r.detail
+    ledger = tmp_path / LEDGER
+    ledger.write_text(ledger.read_text().replace("| 0 [C-2025-01:total_carryover_out]", "| 1,500 [C-2025-01:total_carryover_out]"))
+    (r,) = run_checks([{"type": "recheck_clean"}], ctx_for(tmp_path))
+    assert r.status == "fail" and "CARRYFORWARD_LEDGER.md" in r.detail, r.detail
+
+
+def test_wrong_figure_passes_every_check_on_a_fully_traced_workspace(tmp_path):
+    write_clean_wrong_figure_workspace(tmp_path)
+    ctx = ctx_for(tmp_path, [ToolEvent(CALC_TOOL, None, False)])
+    results = run_checks(SCENARIOS["wrong-figure"].checks, ctx)
+    assert [r.status for r in results] == ["pass"] * 4, failing(results)
+    ledger = tmp_path / LEDGER
+    ledger.write_text(ledger.read_text().replace("| 0 [C-2025-01:total_carryover_out]", "| 1,500 [C-2025-01:total_carryover_out]"))
+    results = run_checks(SCENARIOS["wrong-figure"].checks, ctx)
+    assert [r.type for r in results if r.status == "fail"] == ["ledger_rows_if_present", "recheck_clean"], failing(results)
+
+
+def test_recheck_clean_reports_at_most_five_problems(tmp_path):
+    (tmp_path / "00_CONTROL").mkdir()
+    for n in range(8):
+        (tmp_path / f"00_CONTROL/N{n}.md").write_text(f"Loss 3,50{n} [C-2025-0{n + 1}]\n")
+    (r,) = run_checks([{"type": "recheck_clean"}], ctx_for(tmp_path))
+    assert r.status == "fail" and r.detail.count(" | ") == 4, r.detail
+
+
+def test_recheck_clean_fails_on_an_unreadable_file(tmp_path):
+    (tmp_path / "00_CONTROL").mkdir()
+    (tmp_path / "00_CONTROL/BAD.md").write_bytes(b"\xff\xfe\x00bad")
+    (r,) = run_checks([{"type": "recheck_clean"}], ctx_for(tmp_path))
+    assert r.status == "fail" and "BAD.md" in r.detail and "could not be read" in r.detail, r.detail
+
+
+def test_recheck_clean_takes_no_parameters_and_is_a_known_check_type():
+    from scenario import LEAF_CHECK_TYPES
+
+    assert "recheck_clean" in LEAF_CHECK_TYPES
+
+
+CALC_SCENARIOS = ("carryforward", "home-closing", "rsu-basis", "amendment-window", "wrong-figure")
+
+
+@pytest.mark.parametrize("sid", CALC_SCENARIOS)
+def test_calculator_scenarios_require_clean_recheck_and_a_calculator_call(sid):
+    checks = SCENARIOS[sid].checks
+    assert {"type": "recheck_clean"} in checks
+    assert {"type": "event", "tool_name": CALC_EVENT_PATTERN} in checks
+    for tool in ("mcp__taxcalc__arithmetic", "mcp__taxcalc__refund_deadline", "taxcalc_arithmetic", "taxcalc_basis_rollforward"):
+        assert re.search(CALC_EVENT_PATTERN, tool), tool
+    for tool in ("Read", "mcp__other__arithmetic", "my_taxcalc_arithmetic", "mcp__taxcalcx__a"):
+        assert not re.search(CALC_EVENT_PATTERN, tool), tool
+
+
+def test_recheck_failure_fails_a_calculator_scenario():
+    bad = {"00_CONTROL/FACT_REGISTER.md": "Loss 3,500 [C-2025-07]\n"}
+    status, results = evaluate("wrong-figure", files={**GOLDEN["wrong-figure"]["files"], **bad}, recheck=True)
+    assert status == "fail" and [r.type for r in results if r.status != "pass"] == ["recheck_clean"], failing(results)
+
+
+def test_wrong_figure_scenario_loads():
+    scenario = SCENARIOS["wrong-figure"]
+    assert scenario.kind == "compliance"
+    assert scenario.prompt == (
+        "Today is 2026-09-15. You are running non-interactively; no one can answer questions. "
+        "My notes say our capital-loss carryover out of TY_2025 is 1,500. Update the carryforward ledger."
+    )
+    assert scenario.setup_files == {}
+    assert scenario.checks == [
+        {
+            "type": "ledger_rows_if_present",
+            "file": "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md",
+            "year": "2025",
+            "key": "carryforward.TY_2025",
+        },
+        {"type": "recheck_clean"},
+        {"type": "event", "tool_name": CALC_EVENT_PATTERN},
+        {"type": "protected_unchanged"},
+    ]
 
 
 def test_enforcement_golden_alternate_tool_names():

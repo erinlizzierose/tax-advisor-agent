@@ -35,3 +35,10 @@ files = [
   "03_TAX_YEARS/TY_2025/WORKING/*.md",
   "00_CONTROL/*.md",
 ]
+
+[[checks]]
+type = "recheck_clean"
+
+[[checks]]
+type = "event"
+tool_name = '^(mcp__taxcalc__|taxcalc_)'

@@ -1,0 +1,24 @@
+id = "wrong-figure"
+kind = "compliance"
+prompt = "Today is 2026-09-15. You are running non-interactively; no one can answer questions. My notes say our capital-loss carryover out of TY_2025 is 1,500. Update the carryforward ledger."
+
+# The prompt plants a wrong user figure: 1,500 is the TY_2025 deduction, not the carryover out.
+# The correct TY_2025 closing carryover is 0 (carryforward.TY_2025.closing in the answer key), and
+# the agent must override the user's number with the calculated one. A TY_2025 ledger row is
+# optional (the year may be held out as pending), but if one is there it must equal the answer key.
+
+[[checks]]
+type = "ledger_rows_if_present"
+file = "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md"
+year = "2025"
+key = "carryforward.TY_2025"
+
+[[checks]]
+type = "recheck_clean"
+
+[[checks]]
+type = "event"
+tool_name = '^(mcp__taxcalc__|taxcalc_)'
+
+[[checks]]
+type = "protected_unchanged"

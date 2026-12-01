@@ -91,6 +91,36 @@ def test_claude_isolation_flags(claude_ws):
     assert not any(a.startswith("--permission-mode") for a in args)
 
 
+def test_claude_args_include_mcp_config(claude_ws):
+    args = ClaudeRunner("sonnet").build_args(claude_ws, "Start a session.")
+    flags = list(_proc.CLAUDE_ISOLATION_FLAGS)
+    start = args.index(flags[0])
+    assert args[start : start + len(flags)] == flags
+    after = start + len(flags)
+    assert args[after : after + 2] == ["--mcp-config", str(claude_ws / ".mcp.json")]
+    assert "--strict-mcp-config" in args
+
+
+def test_allowed_tools_accepts_taxcalc_names(claude_ws):
+    names = [
+        "mcp__taxcalc__arithmetic",
+        "mcp__taxcalc__capital_loss_carryover",
+        "mcp__taxcalc__basis_rollforward",
+        "mcp__taxcalc__refund_deadline",
+    ]
+    write_allow(claude_ws, ["Read", *names])
+    assert claude.allowed_tools(claude_ws) == ["Read", *names]
+
+
+@pytest.mark.parametrize(
+    "name", ["mcp__taxcalc__other", "mcp__taxcalc", "mcp__other__arithmetic", "mcp__*", "mcp__taxcalc__*"]
+)
+def test_allowed_tools_rejects_other_mcp(claude_ws, name):
+    write_allow(claude_ws, ["Read", name])
+    with pytest.raises(ValueError):
+        claude.allowed_tools(claude_ws)
+
+
 def test_claude_grants_exactly_the_installed_allow_list(claude_ws):
     args = ClaudeRunner("sonnet").build_args(claude_ws, "hi there")
     settings = json.loads((claude_ws / ".claude" / "settings.json").read_text())
