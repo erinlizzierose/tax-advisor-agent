@@ -43,6 +43,8 @@ function relative(root: string, path: string): string {
 
 // `unreadable` names the first files[] entry that could not become a change (a path, or "a file").
 function changesFrom(metadata: any): { changes: Change[]; unreadable: string | null } {
+  // A files value that is present but not a list could hide a change: never fall back past it.
+  if (metadata && metadata.files !== undefined && !Array.isArray(metadata.files)) return { changes: [], unreadable: "a file" }
   const files = metadata && Array.isArray(metadata.files) ? metadata.files : []
   const out: Change[] = []
   let unreadable: string | null = null
@@ -117,8 +119,14 @@ export default {
           event.message = MARKER + "\n- no change details to check; ask the user"
           return
         }
+        // The resources are the files OpenCode will write; without them coverage can't be checked.
+        if (!Array.isArray(event.resources) || event.resources.length === 0) {
+          event.effect = "deny"
+          event.message = MARKER + "\n- could not tell which files this write changes; ask the user"
+          return
+        }
         const touched = new Set(changes.map((change) => relative(root, change.path)))
-        const resources: unknown[] = Array.isArray(event.resources) ? event.resources : []
+        const resources: unknown[] = event.resources
         for (const resource of resources) {
           if (typeof resource !== "string" || !touched.has(relative(root, resource))) {
             event.effect = "deny"

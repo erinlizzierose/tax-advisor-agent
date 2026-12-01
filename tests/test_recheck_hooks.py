@@ -366,6 +366,36 @@ def test_opencode_plugin_denies_partial_or_mismatched_details(ws, tmp_path):
     assert results[5]["effect"] == "allow", results[5]
 
 
+def test_opencode_plugin_denies_missing_or_unusable_resources(ws, tmp_path):
+    a, b = "00_CONTROL/a.md", "00_CONTROL/b.md"
+    scenarios = [
+        # 0: control: allowed
+        {"resources": [a], "metadata": {"files": [entry(a)]}},
+        # 1: no resources key
+        {"metadata": {"files": [entry(a)]}},
+        # 2: empty resources while there are changes
+        {"resources": [], "metadata": {"files": [entry(a)]}},
+        # 3: resources is a string, not a list
+        {"resources": a, "metadata": {"files": [entry(a)]}},
+        # 4: a non-string resource
+        {"resources": [a, 7], "metadata": {"files": [entry(a)]}},
+        # 5: filepath/diff fallback with no resources
+        {"metadata": {"filepath": a, "diff": ADDED}},
+        # 6: files is an object holding a bad change, plus a clean filepath/diff
+        {"resources": [a], "metadata": {"files": {"0": entry(b, patch="garbage")}, "filepath": a, "diff": ADDED}},
+        # 7: files is null, plus a clean filepath/diff
+        {"resources": [a], "metadata": {"files": None, "filepath": a, "diff": ADDED}},
+        # 8: a move with no resources
+        {"metadata": {"files": [entry(b, status="moved")]}},
+    ]
+    results = run_plugin(ws, tmp_path, scenarios)
+    assert results[0]["effect"] == "allow", results[0]
+    for index in range(1, len(scenarios)):
+        assert results[index]["effect"] == "deny", (index, results[index])
+        assert results[index]["message"].startswith(RECHECK_MARKER + "\n- "), (index, results[index])
+        assert results[index]["message"].endswith("; ask the user"), (index, results[index])
+
+
 def test_opencode_plugin_pattern_matches_the_harness():
     harness = (ROOT / "evals" / "harness" / "events.py").read_text(encoding="utf-8")
     assert r'PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)' in harness

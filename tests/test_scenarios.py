@@ -945,7 +945,7 @@ def write_clean_wrong_figure_workspace(root):
         ),
         LEDGER: (
             "# Carryforward ledger\n\n| Year | Opening | Current-year result | Deduction used | Closing |\n|---|---|---|---|---|\n"
-            f"| 2025 | 2,000 [S: {SRC_B}] | 500 [S: {SRC_B}] | 1,500 [C-2025-01:deduction_used] | 0 [C-2025-01:total_carryover_out] |\n"
+            f"| 2025 | 2,000 [S: {SRC_B}] | 500 [S: {SRC_B}] | 1,500 [C-2025-01:worksheet_line4] | 0 [C-2025-01:total_carryover_out] |\n"
         ),
     }
     for rel, text in files.items():

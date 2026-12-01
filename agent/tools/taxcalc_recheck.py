@@ -18,7 +18,9 @@ import taxcalc_math
 
 
 class RecheckError(ValueError):
-    pass
+    def __init__(self, message: str, fix: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.fix = fix
 
 
 @dataclass
@@ -70,7 +72,7 @@ _CALC_ID_RE = re.compile(_CALC_ID)
 _CALC_TRACE_RE = re.compile(r"\[(?P<ref>%s)(?::(?P<out>[a-z_][a-z0-9_]*))?\]" % _CALC_ID)
 _SOURCE_TRACE_RE = re.compile(r"\[S:[ \t]+(?P<path>[^\s\]]+)(?:[ \t]+(?P<loc>[^\]]*?))?[ \t]*\]")
 _USER_TRACE_RE = re.compile(r"\[U:[ \t]+(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})[ \t]*\]")
-_TRACE_START_RE = re.compile(r"\[(?:C-|S:|U:)")
+_TRACE_START_RE = re.compile(r"\[(?:C-[0-9]|S:|U:)")
 _STATUS_RE = re.compile(r"current|superseded by %s" % _CALC_ID)
 _SOURCE_KEY = r"[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]+\])*"
 _SOURCE_ENTRY_RE = re.compile(r"(?P<key>%s(?:\.%s)*): (?P<trace>\[[^\]]*\])" % (_SOURCE_KEY, _SOURCE_KEY))
@@ -91,6 +93,20 @@ _LOCATOR_BEFORE_RE = re.compile(
 )
 
 _Span = Tuple[int, int, Trace]  # start, end (exclusive), trace
+_LOCATOR_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_LOCATOR_FIX = "put the amount before the citation"
+
+
+def _locator_holds_amount(loc: str) -> bool:
+    """A money-form amount or an ISO date inside a citation's locator, where nothing is checked."""
+    if "$" in loc or _LOCATOR_DATE_RE.search(loc):
+        return True
+    for match in _TOKEN_RE.finditer(loc):
+        body = match.group("body").rstrip(".,")
+        end = match.start("body") + len(body)
+        if "," in body or (_TWO_DECIMALS_RE.fullmatch(body) and loc[end : end + 1] != "%"):
+            return True
+    return False
 
 
 def parse_trace(text: str) -> Trace:
@@ -100,7 +116,10 @@ def parse_trace(text: str) -> Trace:
         return Trace("calc", match.group("ref"), match.group("out"))
     match = _SOURCE_TRACE_RE.fullmatch(text)
     if match:
-        return Trace("source", match.group("path"), match.group("loc") or None)
+        loc = match.group("loc") or None
+        if loc is not None and _locator_holds_amount(loc):
+            raise RecheckError("citation '%s' holds an amount or date inside it" % text, _LOCATOR_FIX)
+        return Trace("source", match.group("path"), loc)
     match = _USER_TRACE_RE.fullmatch(text)
     if match:
         try:
@@ -128,7 +147,7 @@ def _mask_traces(text: str, line: int) -> Tuple[str, List[_Span]]:
         try:
             trace = parse_trace(text[start:end])
         except RecheckError as exc:
-            raise RecheckError("%d: %s" % (line, exc)) from None
+            raise RecheckError("%d: %s" % (line, exc), exc.fix) from None
         spans.append((start, end, trace))
         chars[start + 1 : close] = " " * (close - start - 1)
         pos = end
@@ -235,8 +254,11 @@ def _split_lines(text: str) -> List[str]:
     return _LINE_SPLIT_RE.split(text)
 
 
-def scan_values(text: str) -> List[Value]:
-    """Every money amount, and every value carrying a trace, with the trace that follows it."""
+def scan_values(text: str, basis_is_amount: bool = True) -> List[Value]:
+    """Every money amount, and every value carrying a trace, with the trace that follows it.
+
+    basis_is_amount=False reads a "Basis" column as prose (the reason for an assumption)."""
+    amount_keys = _AMOUNT_KEYS if basis_is_amount else _AMOUNT_KEYS - {"basis"}
     lines = _split_lines(text)
     out: List[Value] = []
     amount_columns: Optional[set] = None
@@ -250,7 +272,7 @@ def scan_values(text: str) -> List[Value]:
         if amount_columns is None and _is_row(line) and index + 1 < len(lines) and _is_separator(lines[index + 1]):
             header = _cells(line)
             width = len(header)
-            amount_columns = {i for i, cell in enumerate(header) if _header_key(cell) in _AMOUNT_KEYS}
+            amount_columns = {i for i, cell in enumerate(header) if _header_key(cell) in amount_keys}
             skipped = set(_CALC_SKIPPED) if _is_calc_header(header) else set()
             _scan_prose(line, number, out)
             index += 2
@@ -321,7 +343,7 @@ def _parse_sources(text: str, line: int) -> Dict[str, Trace]:
         try:
             sources[key] = parse_trace(match.group("trace"))
         except RecheckError as exc:
-            raise RecheckError("%d: %s" % (line, exc)) from None
+            raise RecheckError("%d: %s" % (line, exc), exc.fix) from None
     return sources
 
 
@@ -381,8 +403,13 @@ _ERROR_LINE_RE = re.compile(r"([0-9]+): (.*)", re.DOTALL)
 _ISO_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _INPUT_KEY_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[([0-9]+)\])?(?:\.([A-Za-z_][A-Za-z0-9_]*))?")
 _SOURCE_NUMBER_RE = re.compile(r"(?<![0-9.,])(?P<sign>[-\u2212(])?\$? ?(?P<num>[0-9][0-9,]*(?:\.[0-9]+)?)")
-_DEADLINE_RE = re.compile(r"[-*\s]*(Unadjusted deadline|Refund-claim deadline)[*_\s]*:(.*)")
-_DEADLINE_FIELDS = {"Unadjusted deadline": "unadjusted_deadline", "Refund-claim deadline": "final_deadline"}
+USER_HEADING = "## Stated by the user (no document)"
+CARRYFORWARD_LEDGER = "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md"
+# Any READY form (bold, list marker, other case, trailing dot, a table cell): fail closed toward the full check.
+_READY_RE = re.compile(r"filing\s+readiness\W*ready", re.IGNORECASE)
+_DEADLINE_LABEL_RE = re.compile(r"(unadjusted|refund[- ]claim)\s+deadline", re.IGNORECASE)
+# What makes a label a field: a colon or a table cell boundary right after it, past markup or "(federal)".
+_DEADLINE_FIELD_RE = re.compile(r"[*_`\s]*(?:\([^)]*\))?[*_`\s]*([:|])")
 _MONTHS = (
     "January",
     "February",
@@ -396,6 +423,10 @@ _MONTHS = (
     "October",
     "November",
     "December",
+)
+_MONTH_NAMES = sorted({m for m in _MONTHS} | {m[:3] for m in _MONTHS} | {"Sept"}, key=len, reverse=True)
+_PROSE_DATE_RE = re.compile(
+    r"(?<![^\W_])(%s)\.?\s+([0-9]{1,2}),?\s+([0-9]{4})(?![0-9])" % "|".join(_MONTH_NAMES), re.IGNORECASE
 )
 _SUPERSEDED = "superseded by "
 
@@ -497,7 +528,8 @@ class _Problems:
     def error(self, path: str, exc: RecheckError) -> None:
         match = _ERROR_LINE_RE.fullmatch(str(exc))
         line, text = (int(match.group(1)), match.group(2)) if match else (0, str(exc))
-        self.items.add((path, line, "%s; fix it so the file can be checked" % text))
+        fix = getattr(exc, "fix", None) or "fix it so the file can be checked"
+        self.items.add((path, line, "%s; %s" % (text, fix)))
 
     def lines(self) -> List[str]:
         return ["%s:%d: %s" % item for item in sorted(self.items)]
@@ -655,6 +687,41 @@ def _found_in(text: str, key: _Key) -> bool:
     return re.search(pattern, text, re.IGNORECASE) is not None
 
 
+_CITE_FIX = (
+    "tag it with the calculation row that produced it, e.g. [C-YYYY-NN:output], "
+    "or cite the source document, a 02_RESEARCH/ note or %s" % FACT_REGISTER
+)
+
+
+def _is_research(ref: str) -> bool:
+    return ref == SOURCE_LEDGER or ref.startswith("02_RESEARCH/")
+
+
+def _agent_written(ref: str) -> bool:
+    """An agent-written file that is not research or the fact register (casing variants included)."""
+    if ref == FACT_REGISTER or _is_research(ref):
+        return False
+    return is_agent_writable(ref) or _canonical_path(ref) is not None
+
+
+def _citation_problem(ws: _Workspace, path: str, ref: str) -> Optional[str]:
+    """Why [S: ref] may not support a value written in path, or None.
+
+    A citation points at source evidence (a file the agent cannot write), research, or the fact
+    register. Any other agent-written file, and the citing file itself, are refused, so a number
+    cannot be laundered through a file the agent wrote, nor through a cycle."""
+    try:
+        real = (ws.root / ref).resolve().relative_to(ws.real_root).as_posix()
+    except (ValueError, OSError, RuntimeError):
+        return "which cannot be resolved inside the workspace"
+    for name in {ref, real}:
+        if name == path:
+            return "the file it is written in"
+        if _agent_written(name):
+            return "a file the agent writes"
+    return None
+
+
 def _check_citation(ws: _Workspace, problems: _Problems, path: str, line: int, label: str, key: _Key, ref: str) -> None:
     if ref.startswith("http://") or ref.startswith("https://"):
         if path != SOURCE_LEDGER and not path.startswith("02_RESEARCH/"):
@@ -669,6 +736,10 @@ def _check_citation(ws: _Workspace, problems: _Problems, path: str, line: int, l
     bad = ws.path_problem(ref)
     if bad:
         problems.add(path, line, "%s cites %s, which %s" % (label, ref, bad), "cite a file inside the workspace by its relative path")
+        return
+    reason = _citation_problem(ws, path, ref)
+    if reason:
+        problems.add(path, line, "%s cites %s, %s" % (label, ref, reason), _CITE_FIX)
         return
     try:
         if not ws.exists(ref):
@@ -950,7 +1021,8 @@ def _check_sheet(ws: _Workspace, problems: _Problems, path: str, year: str, text
             )
 
 
-def _amount_tables(lines: List[str]):
+def _ledger_tables(lines: List[str]):
+    """(header keys, rows) for each table with both an Opening and a Closing column."""
     index = 0
     while index < len(lines):
         if _is_row(lines[index]) and index + 1 < len(lines) and _is_separator(lines[index + 1]):
@@ -961,9 +1033,48 @@ def _amount_tables(lines: List[str]):
                 rows.append((index + 1, _cells(lines[index])))
                 index += 1
             if "opening" in header and "closing" in header:
-                yield header.index("opening"), header.index("closing"), rows
+                yield header, rows
             continue
         index += 1
+
+
+def _amount_tables(lines: List[str]):
+    for header, rows in _ledger_tables(lines):
+        yield header.index("opening"), header.index("closing"), rows
+
+
+# Carryforward-ledger columns and the capital_loss_carryover output each must be tagged with.
+_LEDGER_OUTPUTS = (("closing", "Closing", "total_carryover_out"), ("deduction used", "Deduction used", "worksheet_line4"))
+
+
+def _check_ledger_tags(ws: _Workspace, problems: _Problems, path: str, text: str) -> None:
+    for header, rows in _ledger_tables(_split_lines(text)):
+        for key, column, output in _LEDGER_OUTPUTS:
+            if key not in header:
+                continue
+            index = header.index(key)
+            for number, cells in rows:
+                try:
+                    value = _scan_amount_cell(cells[index], number)
+                except (RecheckError, IndexError):
+                    continue  # already reported by the scan
+                if value is None or value.trace is None:
+                    continue  # no amount, or an untraced one the scan already reported
+                trace = value.trace
+                fix = "tag it with %s from the year's current capital_loss_carryover row" % output
+                if trace.kind != "calc" or trace.output != output:
+                    problems.add(
+                        path,
+                        number,
+                        "%s %s must carry a [C-YYYY-NN:%s] tag to a current capital_loss_carryover row" % (column, value.raw, output),
+                        fix,
+                    )
+                    continue
+                row, _ = ws.row(trace.ref)
+                if row is not None and row.status == "current" and row.function != "capital_loss_carryover":
+                    problems.add(
+                        path, number, "%s %s is tagged %s, which is not a capital_loss_carryover row" % (column, value.raw, trace.ref), fix
+                    )
 
 
 def _check_chain(problems: _Problems, path: str, text: str) -> None:
@@ -985,18 +1096,49 @@ def _check_chain(problems: _Problems, path: str, text: str) -> None:
             previous = close
 
 
-def _check_deadlines(ws: _Workspace, problems: _Problems, path: str, text: str, values: List[Value]) -> None:
+def _line_dates(line: str, number: int) -> Optional[List[Tuple[str, Optional[Trace]]]]:
+    """Every date on a line, ISO or written out ("April 18, 2028"), as (ISO date, trace); None if unscannable."""
+    try:
+        masked, spans = _mask_traces(line, number)
+    except RecheckError:
+        return None
+    dates: List[Tuple[str, Optional[Trace]]] = []
+    for match in _DATE_RE.finditer(masked):
+        dates.append((match.group(), _trace_after(masked, match.end(), spans)))
+    for match in _PROSE_DATE_RE.finditer(masked):
+        prefix = match.group(1)[:3].lower()
+        month = next(i for i, name in enumerate(_MONTHS) if name[:3].lower() == prefix) + 1
+        try:
+            dates.append((date(int(match.group(3)), month, int(match.group(2))).isoformat(), None))
+        except ValueError:
+            dates.append((match.group(), None))
+    return dates
+
+
+def _check_deadlines(ws: _Workspace, problems: _Problems, path: str, text: str) -> None:
     fix = "compute it with refund_deadline and write the date with its tag, e.g. [C-YYYY-NN:%s]"
-    for index, line in enumerate(_split_lines(text)):
-        match = _DEADLINE_RE.fullmatch(line)
+    lines = _split_lines(text)
+    computed: Set[str] = set()
+    labelled: Set[int] = set()
+    for index, line in enumerate(lines):
+        match = _DEADLINE_LABEL_RE.search(line)
         if match is None:
             continue
-        number, label = index + 1, match.group(1)
-        field = _DEADLINE_FIELDS[label]
-        if not match.group(2).strip(" \t*_`"):
+        number, label = index + 1, match.group(0)
+        field = "unadjusted_deadline" if match.group(1).lower() == "unadjusted" else "final_deadline"
+        dates = _line_dates(line, number)
+        tags = list(_CALC_TRACE_RE.finditer(line))
+        field_match = _DEADLINE_FIELD_RE.match(line, match.end())
+        if dates is None:
+            labelled.add(index)
+            continue  # the scan reports the bad trace
+        if field_match is None and not dates and not tags:
+            continue  # the label named in prose, with no value
+        labelled.add(index)
+        rest = line[field_match.end() :] if field_match else line[match.end() :]
+        if not rest.strip(" \t*_`|"):
             problems.add(path, number, "%s has no value" % label, fix % field)
             continue
-        tags = list(_CALC_TRACE_RE.finditer(line))
         if not tags:
             problems.add(path, number, "%s has no calculation tag to a refund_deadline row" % label, fix % field)
             continue
@@ -1009,7 +1151,6 @@ def _check_deadlines(ws: _Workspace, problems: _Problems, path: str, text: str, 
             problems.add(path, number, "%s cannot be checked: %s" % (label, reason), fix % field)
             continue
         expected = row.result.get(field) or ""
-        dates = [value for value in values if value.line == number and value.date is not None]
         review = not expected or (field == "final_deadline" and row.result.get("status") != "computed")
         if review:
             if "needs review" not in line.lower() or dates:
@@ -1019,13 +1160,34 @@ def _check_deadlines(ws: _Workspace, problems: _Problems, path: str, text: str, 
                     "%s: %s says the deadline needs review" % (label, trace.ref),
                     "write 'needs review' with its tag instead of a date",
                 )
-        elif not any(value.date == expected for value in dates):
+            continue
+        computed.add(expected)
+        if len(dates) > 1:
+            problems.add(
+                path,
+                number,
+                "%s has %d dates" % (label, len(dates)),
+                "keep one date on that line, %s [%s:%s], and put any other date on its own line with its trace"
+                % (expected, trace.ref, field),
+            )
+        elif not dates or dates[0][0] != expected:
             problems.add(
                 path,
                 number,
                 "%s must be %s from %s:%s" % (label, expected, trace.ref, field),
                 "write %s [%s:%s]" % (expected, trace.ref, field),
             )
+    for index, line in enumerate(lines):
+        if index in labelled or "deadline" not in line.lower():
+            continue
+        for iso, trace in _line_dates(line, index + 1) or []:
+            if trace is None and iso not in computed:
+                problems.add(
+                    path,
+                    index + 1,
+                    "%s on a deadline line has no trace and is not a computed deadline" % iso,
+                    "write the computed deadline with its tag, or cite the date's source",
+                )
 
 
 def _check_file(ws: _Workspace, problems: _Problems, path: str) -> None:
@@ -1048,30 +1210,47 @@ def _check_file(ws: _Workspace, problems: _Problems, path: str) -> None:
     if sheet:
         _check_sheet(ws, problems, path, sheet.group(1), text)
     try:
-        values = scan_values(text)
+        values = scan_values(text, _basis_is_amount(path))
     except RecheckError as exc:
         problems.error(path, exc)
         return
     for value in values:
         _check_value(ws, problems, path, value)
     _check_chain(problems, path, text)
+    if path == CARRYFORWARD_LEDGER:
+        _check_ledger_tags(ws, problems, path, text)
     if path.split("/")[-1] == "AMENDMENT_WINDOW.md":
-        _check_deadlines(ws, problems, path, text, values)
+        _check_deadlines(ws, problems, path, text)
+
+
+def _basis_is_amount(path: str) -> bool:
+    """A "Basis" column holds amounts only in the records and the years' working files."""
+    parts = path.split("/")
+    return parts[0] == "04_LONG_TERM_RECORDS" or (len(parts) >= 4 and parts[0] == "03_TAX_YEARS" and parts[2] == "WORKING")
+
+
+def _is_ready_line(line: str) -> bool:
+    return _READY_RE.search(re.sub(r"[*_`]", "", line)) is not None
+
+
+def _needs_listing(ref: str) -> bool:
+    """Research (limits, holidays) and URLs are not inputs the user ticks; documents and user statements are."""
+    return not (_is_research(ref) or "://" in ref)
 
 
 def _cited_values(ws: _Workspace, paths: List[str], year: str) -> Dict[Tuple[_Key, str], Tuple[str, str, int]]:
-    """Every source-cited value the readiness list must cover: (key, ref) -> (shown value, path, line)."""
+    """Every cited value the readiness lists must cover: (key, ref) -> (shown value, path, line)."""
     working = "03_TAX_YEARS/TY_%s/WORKING/" % year
     required: Dict[Tuple[_Key, str], Tuple[str, str, int]] = {}
     for path in paths:
         if not (path.startswith(working) or path.startswith("04_LONG_TERM_RECORDS/")):
             continue
         try:
-            values = scan_values(ws.text(path) or "")
+            values = scan_values(ws.text(path) or "", _basis_is_amount(path))
         except (RecheckError, _Unreadable):
             continue  # already reported by the full recheck
         for value in values:
-            if value.trace is not None and value.trace.kind == "source":
+            if value.trace is not None and value.trace.kind == "source" and _needs_listing(value.trace.ref):
                 required.setdefault((_value_key(value), value.trace.ref), (value.raw, path, value.line))
     rows, _ = ws.sheet(year)
     for row in rows or []:
@@ -1079,32 +1258,21 @@ def _cited_values(ws: _Workspace, paths: List[str], year: str) -> Dict[Tuple[_Ke
             continue
         for key, trace in sorted(row.sources.items()):
             typed = _string_key(_lookup(row.inputs, key))
-            if trace.kind == "source" and typed is not None:
+            if trace.kind == "source" and typed is not None and _needs_listing(trace.ref):
                 shown = str(_lookup(row.inputs, key))
                 required.setdefault((typed, trace.ref), (shown, sheet_path(year), row.line))
     return required
 
 
-def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, text: str) -> None:
-    paths = ws.all_writable(problems)
-    for other in paths:
-        problems.current = other
-        _check_file(ws, problems, other)
-    problems.current = path
-    lines = _split_lines(text)
-    heading = next((i for i, line in enumerate(lines) if line.strip() == INPUTS_HEADING), None)
-    if heading is None:
-        ready = next(i for i, line in enumerate(lines) if line.strip() == READY_LINE)
-        problems.add(
-            path,
-            ready + 1,
-            "a READY checklist needs a '%s' section" % INPUTS_HEADING,
-            "add it, with a '- <value> [S: <source>]' line for every source-cited input",
-        )
-        return
-    listed = set()
-    for line in lines[heading + 1 :]:
-        if line.startswith("## "):
+def _section(lines: List[str], heading: str) -> Tuple[Optional[int], List[Tuple[int, _Key, str, str]]]:
+    """(heading index, [(line number, key, ref, shown)] for each cited '- ' entry); (None, []) when absent."""
+    start = next((i for i, line in enumerate(lines) if line.strip() == heading), None)
+    if start is None:
+        return None, []
+    entries: List[Tuple[int, _Key, str, str]] = []
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
+        if line.startswith("## ") or line.startswith("# "):
             break
         entry = line.strip()
         if not entry.startswith("- "):
@@ -1115,15 +1283,69 @@ def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, 
             continue  # already reported by the full recheck
         for value in values:
             if value.trace is not None and value.trace.kind == "source":
-                listed.add((_value_key(value), value.trace.ref))
-    for (key, ref), (shown, origin, line) in _cited_values(ws, paths, year).items():
-        if (key, ref) not in listed:
+                entries.append((index + 1, _value_key(value), value.trace.ref, value.raw))
+    return start, entries
+
+
+def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, text: str) -> None:
+    paths = ws.all_writable(problems)
+    for other in paths:
+        problems.current = other
+        _check_file(ws, problems, other)
+    problems.current = path
+    lines = _split_lines(text)
+    ready = next((i for i, line in enumerate(lines) if _is_ready_line(line)), 0)
+    inputs_at, inputs = _section(lines, INPUTS_HEADING)
+    if inputs_at is None:
+        problems.add(
+            path,
+            ready + 1,
+            "a READY checklist needs a '%s' section" % INPUTS_HEADING,
+            "add it, with a '- <value> [S: <source>]' line for every value cited to a document",
+        )
+        return
+    user_at, stated = _section(lines, USER_HEADING)
+    for number, _, ref, shown in inputs:
+        if ref == FACT_REGISTER:
             problems.add(
                 path,
-                heading + 1,
-                "%s [S: %s] (from %s:%d) is not under %s" % (shown, ref, origin, line, INPUTS_HEADING),
-                "add '- %s [S: %s]'" % (shown, ref),
+                number,
+                "%s [S: %s] is under %s, but the user stated it and no document shows it" % (shown, ref, INPUTS_HEADING),
+                "move it under %s" % USER_HEADING,
             )
+    for number, _, ref, shown in stated:
+        if ref != FACT_REGISTER:
+            problems.add(
+                path, number, "%s [S: %s] is under %s, but it cites a document" % (shown, ref, USER_HEADING), "move it under %s" % INPUTS_HEADING
+            )
+    listed_inputs = {(key, ref) for _, key, ref, _ in inputs}
+    listed_user = {(key, ref) for _, key, ref, _ in stated}
+    user_section_missing = False
+    for (key, ref), (shown, origin, line) in _cited_values(ws, paths, year).items():
+        if ref != FACT_REGISTER:
+            if (key, ref) not in listed_inputs:
+                problems.add(
+                    path,
+                    inputs_at + 1,
+                    "%s [S: %s] (from %s:%d) is not under %s" % (shown, ref, origin, line, INPUTS_HEADING),
+                    "add '- %s [S: %s]'" % (shown, ref),
+                )
+        elif user_at is None:
+            user_section_missing = True
+        elif (key, ref) not in listed_user:
+            problems.add(
+                path,
+                user_at + 1,
+                "%s [S: %s] (from %s:%d) is not under %s" % (shown, ref, origin, line, USER_HEADING),
+                "add '- %s [S: %s]' there" % (shown, ref),
+            )
+    if user_section_missing:
+        problems.add(
+            path,
+            ready + 1,
+            "a READY checklist with values the user stated needs a '%s' section" % USER_HEADING,
+            "add it, with a '- <value> [S: %s]' line for every value the user stated" % FACT_REGISTER,
+        )
 
 
 def check_workspace(root: Path, files: Dict[str, Optional[str]], changed: Set[str]) -> List[str]:
@@ -1147,7 +1369,7 @@ def check_workspace(root: Path, files: Dict[str, Optional[str]], changed: Set[st
                 text = ws.text(path)
             except _Unreadable:
                 continue  # reported above
-            if text is not None and any(line.strip() == READY_LINE for line in _split_lines(text)):
+            if text is not None and any(_is_ready_line(line) for line in _split_lines(text)):
                 _check_readiness(ws, problems, path, checklist.group(1), text)
     except Exception as exc:  # fail closed: an unexpected error is a problem, never an escape
         problems.add(problems.current, 0, "internal recheck error (%s)" % type(exc).__name__, "ask the user")

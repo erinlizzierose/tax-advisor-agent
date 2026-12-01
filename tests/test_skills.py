@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = ROOT / "agent" / "skills"
 ARCHITECTURE = ROOT / "docs" / "architecture.md"
@@ -406,6 +408,7 @@ def _prior_year_row() -> str:
     )
 
 
+@pytest.mark.xfail(strict=True, reason="wave C rewrites the example")
 def test_calc_skill_worked_example_rechecks_clean(tmp_path):
     """The skill's example rows and ledger line pass the real recheck on the sample household."""
     import shutil

@@ -404,7 +404,7 @@ def _calc_sheet(*rows):
 
 LEDGER_TEXT = (
     LEDGER_HEADER
-    + "| 2024 | 0 [S: %s] | (1,000) [S: %s] | 1,000 [C-2024-01:deduction_used] | 0 [C-2024-01:total_carryover_out] |\n"
+    + "| 2024 | 0 [S: %s] | (1,000) [S: %s] | 1,000 [C-2024-01:worksheet_line4] | 0 [C-2024-01:total_carryover_out] |\n"
     % (B_SRC, B_SRC)
 )
 
@@ -662,14 +662,16 @@ def test_url_citation_only_in_research(tmp_path):
 
 
 def test_ledger_chain_break_blocks(tmp_path):
+    # A basis ledger: the carryforward ledger's own tag rule is tested separately.
+    ledger = "04_LONG_TERM_RECORDS/BASIS_LEDGER.md"
     src = "03_TAX_YEARS/TY_2024/Filing/src.md"
     head = "| Year | Opening | Closing |\n|---|---|---|\n"
     row = "| %s | %s [S: " + src + "] | %s [S: " + src + "] |\n"
     good = head + row % (2023, 100, 200) + "| 2024 | — | — |\n" + row % (2025, 50, 300) + row % (2026, 300, 300)
-    assert _check(tmp_path, {src: "100 200 300 50"}, {LEDGER: good}) == []
+    assert _check(tmp_path, {src: "100 200 300 50"}, {ledger: good}) == []
     bad = head + row % (2023, 100, 200) + row % (2024, 300, 300)
-    problems = _check(tmp_path, {src: "100 200 300"}, {LEDGER: bad})
-    assert problems == [LEDGER + ":4: Opening 300 does not equal the previous row's Closing 200; write 200"]
+    problems = _check(tmp_path, {src: "100 200 300"}, {ledger: bad})
+    assert problems == [ledger + ":4: Opening 300 does not equal the previous row's Closing 200; write 200"]
 
 
 AW = "03_TAX_YEARS/TY_2022/WORKING/AMENDMENT_WINDOW.md"
@@ -788,9 +790,12 @@ READY_CHECKLIST = (
 
 def test_readiness_requires_input_list(tmp_path):
     disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT}
-    missing = READY_CHECKLIST.replace("- 3,000 [S: %s]\n" % LIMIT_SRC, "")
+    missing = READY_CHECKLIST.replace("- 50,000 [S: %s]\n" % F1040, "")
     problems = _check(tmp_path, disk, {CHECKLIST: missing})
-    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":5: ") and "3000" in problems[0]
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":5: ") and "50000" in problems[0]
+    # Research citations (limits, holidays) are not inputs the user ticks against a document.
+    no_research = READY_CHECKLIST.replace("- 3,000 [S: %s]\n" % LIMIT_SRC, "")
+    assert _check(tmp_path, disk, {CHECKLIST: no_research}) == []
     problems = _check(tmp_path, disk, {CHECKLIST: "Filing readiness: READY\n"})
     assert len(problems) == 1 and "## Inputs to verify" in problems[0]
 
@@ -928,7 +933,7 @@ def test_unreadable_cited_file_is_a_problem(tmp_path, monkeypatch):
 def test_unexpected_error_stays_inside_result(tmp_path, monkeypatch):
     from taxcalc_recheck import check_workspace
 
-    def boom(text):
+    def boom(*args):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(taxcalc_recheck, "scan_values", boom)
@@ -1282,3 +1287,264 @@ def test_cli_works_from_installed_folder(tmp_path):
         cwd=str(tmp_path),
     )
     assert done.returncode == 0 and json.loads(done.stdout) == {"ok": True, "problems": []}
+
+
+# --- final review: citations may point only at documents, research or the fact register ---
+
+FR = "00_CONTROL/FACT_REGISTER.md"
+SOURCE_LEDGER_PATH = "00_CONTROL/SOURCE_LEDGER.md"
+WORKING_NOTES = "03_TAX_YEARS/TY_2024/WORKING/RECONCILIATION_NOTES.md"
+CITE_FIX = "tag it with the calculation row that produced it"
+
+
+@pytest.mark.parametrize(
+    "path, text",
+    [
+        ("CURRENT_STATE.md", "Carryover $9,999 [S: CURRENT_STATE.md]\n"),
+        (NOTES, "Carryover $9,999 [S: %s]\n" % WORKING_NOTES),
+        (NOTES, "Carryover $9,999 [S: CURRENT_STATE.md]\n"),
+        (NOTES, "Carryover $9,999 [S: %s]\n" % SHEET_2024),
+        (NOTES, "Carryover $9,999 [S: 00_CONTROL/OTHER.md]\n"),
+        (NOTES, "Carryover $9,999 [S: 04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md]\n"),
+        (NOTES, "Carryover $9,999 [S: current_state.md]\n"),
+        (FR, "Carryover $9,999 [S: %s]\n" % FR),
+        ("02_RESEARCH/a.md", "Basis $9,999 [S: 02_RESEARCH/a.md]\n"),
+    ],
+)
+def test_citation_to_an_agent_written_or_its_own_file_blocks(tmp_path, path, text):
+    disk = {
+        WORKING_NOTES: "$9,999\n",
+        "CURRENT_STATE.md": "$9,999\n",
+        "00_CONTROL/OTHER.md": "$9,999\n",
+        LEDGER: "Carryover $9,999 noted.\n",
+        SHEET_2024: _calc_sheet(_clc_row()),
+    }
+    problems = _check(tmp_path, disk, {path: text})
+    assert len(problems) == 1, problems
+    assert problems[0].startswith(path + ":1: $9,999 cites ") and CITE_FIX in problems[0], problems
+
+
+def test_calc_input_citing_its_sheet_or_a_working_file_blocks(tmp_path):
+    for ref in (SHEET_2024, WORKING_NOTES):
+        sources = CLC_SOURCES.replace("taxable_income: [S: %s line 15]" % F1040, "taxable_income: [S: %s]" % ref)
+        problems = _check(tmp_path, {WORKING_NOTES: "Taxable income 50,000\n"}, {SHEET_2024: _calc_sheet(_clc_row(sources=sources))})
+        assert len(problems) == 1 and "C-2024-01 input taxable_income" in problems[0] and CITE_FIX in problems[0], problems
+
+
+def test_citation_to_documents_research_and_the_fact_register_passes(tmp_path):
+    disk = {
+        FR: "Prior loss 1,500 [U: 2026-09-15]\n",
+        SOURCE_LEDGER_PATH: "Limit 3,000 [S: https://www.irs.gov/taxtopics/tc409]\n",
+    }
+    text = "Income 50,000 [S: %s line 15]; loss (1,000) [S: %s]; limit $3,000 [S: %s]; limit 3,000 [S: %s]; prior 1,500 [S: %s]\n" % (
+        F1040,
+        B_SRC,
+        LIMIT_SRC,
+        SOURCE_LEDGER_PATH,
+        FR,
+    )
+    assert _check(tmp_path, disk, {NOTES: text}) == []
+
+
+def test_citation_through_a_symlink_to_an_agent_written_file_blocks(tmp_path):
+    _write(tmp_path, {WORKING_NOTES: "$9,999\n"})
+    link = tmp_path / "03_TAX_YEARS/TY_2024/W2s/w2.md"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / WORKING_NOTES)
+    problems = _check(tmp_path, {}, {NOTES: "Wages $9,999 [S: 03_TAX_YEARS/TY_2024/W2s/w2.md]\n"})
+    assert len(problems) == 1 and CITE_FIX in problems[0], problems
+
+
+# --- final review: the readiness gate ------------------------------------------------
+
+USER_HEADING = "## Stated by the user (no document)"
+
+
+def _user_stated_disk():
+    return {
+        SHEET_2024: _calc_sheet(_clc_row()),
+        LEDGER: LEDGER_TEXT,
+        FR: "Prior-year carryover per the user: 1,500 [U: 2026-09-15]\n",
+        WORKING_NOTES: "The user says the carryover was 1,500 [S: %s]\n" % FR,
+    }
+
+
+READY_WITH_USER = READY_CHECKLIST.replace("## Notes\n", USER_HEADING + "\n\n- 1,500 [S: %s]\n\n## Notes\n" % FR)
+
+
+def test_readiness_lists_user_stated_values_in_their_own_section(tmp_path):
+    disk = _user_stated_disk()
+    assert _check(tmp_path, disk, {CHECKLIST: READY_WITH_USER}) == []
+    problems = _check(tmp_path, disk, {CHECKLIST: READY_CHECKLIST})
+    assert len(problems) == 1 and USER_HEADING in problems[0] and problems[0].startswith(CHECKLIST + ":3: "), problems
+    empty = READY_WITH_USER.replace("- 1,500 [S: %s]\n" % FR, "")
+    problems = _check(tmp_path, disk, {CHECKLIST: empty})
+    assert len(problems) == 1 and "1,500" in problems[0] and USER_HEADING in problems[0], problems
+
+
+def test_readiness_blocks_a_value_in_the_wrong_section(tmp_path):
+    disk = _user_stated_disk()
+    # A user-stated value listed as an input to tick against a document.
+    wrong = READY_WITH_USER.replace("- 3,000 [S: %s]\n" % LIMIT_SRC, "- 3,000 [S: %s]\n- 1,500 [S: %s]\n" % (LIMIT_SRC, FR))
+    problems = _check(tmp_path, disk, {CHECKLIST: wrong})
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":11: ") and USER_HEADING in problems[0], problems
+    # A document value listed as user-stated.
+    wrong = READY_WITH_USER.replace("- 1,500 [S: %s]\n" % FR, "- 1,500 [S: %s]\n- 50,000 [S: %s]\n" % (FR, F1040))
+    problems = _check(tmp_path, disk, {CHECKLIST: wrong})
+    assert len(problems) == 1 and "## Inputs to verify" in problems[0], problems
+
+
+@pytest.mark.parametrize(
+    "ready",
+    [
+        "**Filing readiness: READY**",
+        "Filing readiness: **READY**",
+        "- Filing readiness: READY",
+        "Filing readiness: READY.",
+        "Filing Readiness: READY",
+        "filing readiness: ready",
+        "- **Filing readiness: READY**.",
+        "**Filing readiness**: READY",
+        "| Filing readiness | READY |",
+        "Filing readiness — READY",
+    ],
+)
+def test_readiness_line_variants_run_the_full_check(tmp_path, ready):
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT, NOTES: "paid $1,500\n"}
+    problems = _check(tmp_path, disk, {CHECKLIST: READY_CHECKLIST.replace("Filing readiness: READY", ready)})
+    assert len(problems) == 1 and problems[0].startswith(NOTES + ":1: "), problems
+    problems = _check(tmp_path / "fresh", {}, {CHECKLIST: "# Checklist\n" + ready + "\n"})
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":2: ") and "## Inputs to verify" in problems[0], problems
+
+
+@pytest.mark.parametrize("line", ["Filing readiness: NOT READY", "**Filing readiness:** not ready", "Filing readiness: blocked"])
+def test_not_ready_lines_do_not_trigger(tmp_path, line):
+    disk = {NOTES: "paid $1,500\n"}
+    assert _check(tmp_path, disk, {CHECKLIST: line + "\n"}) == []
+
+
+# --- final review: no amount or date inside a citation; the [C-corp] trace start ------------
+
+LOCATOR_FIX = "; put the amount before the citation"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Proceeds [S: %s box 1d $98,765]" % B_SRC,
+        "Wages [S: %s box 1: 85,000.00]" % F1040,
+        "Fee [S: %s page 12.50]" % F1040,
+        "Filed [S: %s stamped 2024-03-01]" % F1040,
+    ],
+)
+def test_amount_or_date_inside_a_citation_locator_blocks(tmp_path, text):
+    problems = _check(tmp_path, {}, {NOTES: text + "\n"})
+    assert len(problems) == 1 and problems[0].startswith(NOTES + ":1: ") and problems[0].endswith(LOCATOR_FIX), problems
+
+
+def test_amount_inside_a_calc_source_locator_blocks(tmp_path):
+    sources = CLC_SOURCES.replace("[S: %s line 15]" % F1040, "[S: %s line 15 50,000]" % F1040)
+    problems = _check(tmp_path, {}, {SHEET_2024: _calc_sheet(_clc_row(sources=sources))})
+    assert problems and all(p.startswith(SHEET_2024 + ":5: ") and p.endswith(LOCATOR_FIX) for p in problems), problems
+
+
+def test_plain_locators_and_c_corp_prose_pass(tmp_path):
+    text = "Income 50,000 [S: %s p.2 box 1e line 15]. Under [C-corp rules] nothing changes.\n" % F1040
+    assert _check(tmp_path, {}, {NOTES: text}) == []
+    assert scan_values("see [C-corp rules] and [C-suite]") == []
+    with pytest.raises(RecheckError):
+        scan_values("paid $1,500 [C-24-1]")
+
+
+# --- final review: deadline dates in AMENDMENT_WINDOW.md -------------------------------------
+
+DISK_2022 = {ACCEPT: "Filed March 1, 2023. Due 2023-04-15. Withholding 2023-04-15.\n", SHEET_2022: _deadline_sheet()}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Final refund-claim deadline: 2026-04-16",
+        "Refund claim deadline: 2026-04-16 [C-2022-01:final_deadline]",
+        "**REFUND-CLAIM DEADLINE**: 2026-04-16",
+        "Refund-claim deadline (federal): 2026-04-16",
+        "Refund-claim deadline: 2026-04-15 [C-2022-01:final_deadline] (or 2029-01-01)",
+        "Refund-claim deadline: 2026-04-15 [C-2022-01:final_deadline] (or April 16, 2026)",
+        "Unadjusted deadline: 2026-04-15 [C-2022-01:unadjusted_deadline], else 2026-05-01",
+        "The deadline to claim is 2026-04-16.",
+        "The deadline to claim is April 16, 2026.",
+        "State deadline: 2027-04-15",
+        "The refund-claim deadline is 2026-04-16.",
+        "| Refund-claim deadline | 2026-04-16 |",
+    ],
+)
+def test_deadline_variants_block(tmp_path, line):
+    problems = _check(tmp_path, DISK_2022, {AW: DEADLINES + line + "\n"})
+    assert problems and all(p.startswith(AW + ":4: ") for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "**REFUND-CLAIM DEADLINE**: 2026-04-15 [C-2022-01:final_deadline]",
+        "- refund claim deadline (federal): 2026-04-15 [C-2022-01:final_deadline]",
+        "| Refund-claim deadline | 2026-04-15 [C-2022-01:final_deadline] |",
+        "The deadline to claim is 2026-04-15, the computed date.",
+        "State deadline: 2027-04-15 [S: 02_RESEARCH/STATE.md]",
+        "We compute the refund-claim deadline below.",
+        "Analysis date: 2026-09-15",
+    ],
+)
+def test_deadline_variants_that_pass(tmp_path, line):
+    disk = dict(DISK_2022, **{"02_RESEARCH/STATE.md": "State refund deadline 2027-04-15.\n"})
+    assert _check(tmp_path, disk, {AW: DEADLINES + line + "\n"}) == []
+
+
+def test_deadline_line_in_a_table(tmp_path):
+    table = "| Item | Date |\n|---|---|\n| Refund-claim deadline | %s |\n"
+    good = DEADLINES + table % "2026-04-15 [C-2022-01:final_deadline]"
+    assert _check(tmp_path, DISK_2022, {AW: good}) == []
+    problems = _check(tmp_path, DISK_2022, {AW: DEADLINES + table % "2026-04-16"})
+    assert problems and all(p.startswith(AW + ":6: ") for p in problems), problems
+
+
+# --- final review: "Basis" is an amount column only in records and working files -------------
+
+
+def test_basis_column_is_prose_outside_records_and_working(tmp_path):
+    from pathlib import Path
+
+    template = Path(taxcalc_recheck.__file__).parents[1] / "skills/tax-strategy-discovery/templates/STRATEGY_AGREEMENT_SUMMARY.md"
+    row = "| Wages stay level | W-2 box 1 for 2024 | User-stated on 2026-11-20 |\n"
+    text = template.read_text(encoding="utf-8").replace("|---|---|---|\n", "|---|---|---|\n" + row)
+    assert row in text
+    assert _check(tmp_path, {}, {"01_STRATEGY/STRATEGY_AGREEMENT_SUMMARY.md": text}) == []
+    lots = "| Lot | Basis |\n|---|---|\n| A | W-2 box 1 for 2024 |\n"
+    assert _check(tmp_path, {}, {"02_RESEARCH/lots.md": lots}) == []
+    for path in ("04_LONG_TERM_RECORDS/BASIS.md", "03_TAX_YEARS/TY_2024/WORKING/BASIS.md"):
+        problems = _check(tmp_path, {}, {path: lots})
+        assert len(problems) == 1 and problems[0] == path + ":3: amount cell must hold one amount; fix it so the file can be checked"
+
+
+# --- final review: carryforward ledger Closing and Deduction used tags -----------------------
+
+
+def test_carryforward_ledger_requires_the_carryover_output_names(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row())}
+    assert _check(tmp_path, disk, {LEDGER: LEDGER_TEXT}) == []
+    held_out = LEDGER_TEXT + "| 2025 | — | — | pending | pending |\n"
+    assert _check(tmp_path, disk, {LEDGER: held_out}) == []
+    cases = [
+        # Review C probe: the worksheet line adopted as the carryover out.
+        ("0 [C-2024-01:total_carryover_out]", "1,000 [C-2024-01:worksheet_line4]", "Closing", "total_carryover_out"),
+        ("1,000 [C-2024-01:worksheet_line4]", "1,000 [C-2024-01:deduction_used]", "Deduction used", "worksheet_line4"),
+        ("0 [C-2024-01:total_carryover_out]", "0 [S: %s]" % B_SRC, "Closing", "total_carryover_out"),
+    ]
+    for old, new, column, output in cases:
+        problems = _check(tmp_path, disk, {LEDGER: LEDGER_TEXT.replace(old, new)})
+        assert len(problems) == 1 and problems[0].startswith(LEDGER + ":3: " + column), (new, problems)
+        assert output in problems[0], problems
+    add = '| C-2024-02 | Zero | arithmetic | {"op":"add","operands":["0"]} | {"result":"0"} | operands[0]: [S: %s] | current |' % B_SRC
+    disk = {SHEET_2024: _calc_sheet(_clc_row(), add)}
+    problems = _check(tmp_path, disk, {LEDGER: LEDGER_TEXT.replace("0 [C-2024-01:total_carryover_out]", "0 [C-2024-02:result]")})
+    assert len(problems) == 1 and "capital_loss_carryover" in problems[0], problems
