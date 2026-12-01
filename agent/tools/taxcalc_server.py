@@ -104,11 +104,15 @@ TOOLS: List[Dict[str, Any]] = [
         "description": (
             "Capital loss carryover to the next year, following the Schedule D lines and the "
             "Capital Loss Carryover Worksheet. The deduction limit is an input, not built in. "
-            "Returns deduction_used, st_carryover_out, lt_carryover_out and total_carryover_out."
+            "Returns deduction_used (Schedule D line 21), worksheet_line4 (the amount treated as used), "
+            "st_carryover_out, lt_carryover_out and total_carryover_out."
         ),
         "inputSchema": _object(
             {
-                "taxable_income": _amount("taxable income before the capital loss deduction; may be negative"),
+                "taxable_income": _amount(
+                    "taxable income, Form 1040 line 15 (Capital Loss Carryover Worksheet line 1), "
+                    "after the capital loss deduction; may be negative"
+                ),
                 "st_net_before_carryover": _amount("net short-term gain or loss before any carryover; may be negative"),
                 "lt_net_before_carryover": _amount("net long-term gain or loss before any carryover; may be negative"),
                 "st_carryover_in": _amount("short-term loss carried in, as a positive amount or zero"),

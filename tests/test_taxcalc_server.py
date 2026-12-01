@@ -97,6 +97,13 @@ def test_tool_schemas_are_strict_and_string_typed():
         "without extension and not moved by \u00a77503"
     )
     assert due_note in refund["properties"]["due_date"]["description"]
+    income = clc["properties"]["taxable_income"]["description"]
+    assert income.startswith(
+        "taxable income, Form 1040 line 15 (Capital Loss Carryover Worksheet line 1), "
+        "after the capital loss deduction; may be negative"
+    )
+    assert "before the capital loss deduction" not in income
+    assert "worksheet_line4" in tools["capital_loss_carryover"]["description"]
 
 
 @pytest.mark.parametrize(
@@ -165,6 +172,7 @@ def test_server_call_other_tools():
     )
     assert not is_error
     assert '"deduction_used":"4000"' in text
+    assert '"worksheet_line4":"4000"' in text
 
 
 def test_server_rejects_json_float():

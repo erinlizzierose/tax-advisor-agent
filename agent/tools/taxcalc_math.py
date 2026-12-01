@@ -223,6 +223,7 @@ def capital_loss_carryover(
             raise CalcError("arithmetic failed: %s" % type(exc).__name__)
     return {
         "deduction_used": _checked_result(deduction),
+        "worksheet_line4": _checked_result(w4),
         "st_carryover_out": _checked_result(w8),
         "lt_carryover_out": _checked_result(w13),
         "total_carryover_out": _checked_result(total),

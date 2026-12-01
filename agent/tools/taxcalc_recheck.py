@@ -65,7 +65,7 @@ _AMOUNT_KEYS = {h.lower() for h in AMOUNT_HEADERS}
 
 _CALC_ID = r"C-[0-9]{4}-[0-9]{2,}"
 _CALC_ID_RE = re.compile(_CALC_ID)
-_CALC_TRACE_RE = re.compile(r"\[(?P<ref>%s)(?::(?P<out>[a-z_]+))?\]" % _CALC_ID)
+_CALC_TRACE_RE = re.compile(r"\[(?P<ref>%s)(?::(?P<out>[a-z_][a-z0-9_]*))?\]" % _CALC_ID)
 _SOURCE_TRACE_RE = re.compile(r"\[S:[ \t]+(?P<path>[^\s\]]+)(?:[ \t]+(?P<loc>[^\]]*?))?[ \t]*\]")
 _USER_TRACE_RE = re.compile(r"\[U:[ \t]+(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})[ \t]*\]")
 _TRACE_START_RE = re.compile(r"\[(?:C-|S:|U:)")
@@ -276,15 +276,32 @@ def _reject_number(text: str) -> None:
     raise ValueError("amounts must be JSON strings, not numbers")
 
 
+def _has_int(value: object) -> bool:
+    if isinstance(value, int):
+        return True
+    if isinstance(value, list):
+        return any(_has_int(item) for item in value)
+    if isinstance(value, dict):
+        return any(_has_int(item) for item in value.values())
+    return False
+
+
 def _json_object(text: str, column: str, line: int) -> dict:
     try:
-        data = json.loads(
-            text, parse_float=_reject_number, parse_int=_reject_number, parse_constant=_reject_number
-        )
+        data = json.loads(text, parse_float=_reject_number, parse_int=int, parse_constant=_reject_number)
     except ValueError as exc:
         raise RecheckError("%d: %s is not valid: %s" % (line, column, exc)) from None
     if not isinstance(data, dict):
         raise RecheckError("%d: %s must be a JSON object" % (line, column))
+    # The only JSON integer allowed is arithmetic's top-level "places" in Inputs; amounts are strings.
+    allowed = {"places"} if column == "Inputs" else set()
+    for key, value in data.items():
+        if key in allowed and isinstance(value, int) and not isinstance(value, bool):
+            continue
+        if _has_int(value):
+            raise RecheckError(
+                "%d: %s is not valid: amounts must be JSON strings, not numbers (%s)" % (line, column, key)
+            )
     return data
 
 

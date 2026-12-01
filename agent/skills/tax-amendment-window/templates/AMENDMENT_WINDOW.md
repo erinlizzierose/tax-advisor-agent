@@ -26,18 +26,20 @@ Deemed payment date(s):
 
 ## Calculation
 
-Calculator inputs (one `refund_deadline` row in `03_TAX_YEARS/TY_YYYY/WORKING/CALCULATIONS.md`, each input cited in its Sources):
+Calculator inputs (one `refund_deadline` row in `03_TAX_YEARS/TY_YYYY/WORKING/CALCULATIONS.md`, each input cited in its Sources). Compute that row before you write this file. If it can't be computed yet, leave both deadline lines out and record why under "Missing evidence".
 - filing_date: the actual filing date.
 - due_date: the statutory due date, the 15th day of the fourth month after the tax year ends, without extension and not moved by §7503 (§6513(a), (b)(1); Rev. Rul. 2003-41). Use it even when a form shows a later "original due date".
 - payments: each actual payment date, kind withholding, estimated or other.
 - holidays: the legal holidays (including D.C. legal holidays) that could move the final day, each cited.
-- flags: timely_mailing, disaster_postponement, disability, or none. Any flag gives status needs_review and no final date; then write "needs review" and the tag on the Refund-claim deadline line instead of a date.
+- flags: timely_mailing, disaster_postponement, disability, or none. Any flag gives status needs_review and no final date.
+
+Replace each <…> placeholder on the two deadline lines: the date from the row, then the row's tag in square brackets with the output name after a colon. When the row's status is needs_review, a line whose date is empty in the row says "needs review" followed by its tag instead of a date. That is always the Refund-claim line, and the Unadjusted line too when its date is empty (a 29 February date).
 
 General limitation rule:
 Special rule, if applicable:
-Unadjusted deadline: YYYY-MM-DD [C-YYYY-NN:unadjusted_deadline]
+Unadjusted deadline: <YYYY-MM-DD> <C-YYYY-NN:unadjusted_deadline>
 Holiday/weekend adjustment:
-Refund-claim deadline: YYYY-MM-DD [C-YYYY-NN:final_deadline]
+Refund-claim deadline: <YYYY-MM-DD> <C-YYYY-NN:final_deadline>
 Days remaining as of the analysis date:
 Lookback conclusion:
 

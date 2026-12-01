@@ -12,7 +12,7 @@ Every number you derive comes from the `taxcalc` calculator, and every amount yo
 Four tools. In Claude Code they are `mcp__taxcalc__<name>`; in OpenCode, `taxcalc_<name>`.
 
 - `arithmetic`: `op` is `add`, `subtract`, `multiply`, `divide` or `round`. `divide` and `round` need `places` (0 to 6) and `rounding`: `"half_up"` (the IRS rounding rule) or `"down"`. A result with more than 6 decimals is rejected; round it explicitly.
-- `capital_loss_carryover`: the Schedule D lines and the Capital Loss Carryover Worksheet. `taxable_income` is worksheet line 1 (Form 1040 line 15). The `limit` is an input you research for the year and filing status.
+- `capital_loss_carryover`: the Schedule D lines and the Capital Loss Carryover Worksheet. `taxable_income` is worksheet line 1: Form 1040 line 15, after the capital-loss deduction, and it may be negative. The `limit` is an input you research for the year and filing status. `deduction_used` is the Schedule D line 21 deduction; `worksheet_line4` is the amount treated as used under §1212(b)(2), which a ledger's Deduction used column records.
 - `basis_rollforward`: opening plus additions less reductions, in order.
 - `refund_deadline`: the §6511 later-of date, rolled past weekends and the holidays you pass in.
 
@@ -63,7 +63,7 @@ The TY_2025 sheet first works out the year's long-term result. The 1099-B report
 | ID | Purpose | Function | Inputs | Result | Sources | Status |
 |---|---|---|---|---|---|---|
 | C-2025-01 | 2025 net long-term result, RSU basis from W-2 | arithmetic | {"op":"subtract","operands":["20,500.00","15,000.00","5,000.00"]} | {"result":"500.00"} | operands[0]: [S: 03_TAX_YEARS/TY_2025/Investments/1099B_Brightfield.md totals]; operands[1]: [S: 03_TAX_YEARS/TY_2024/W2s/W2_Avery.md box 14]; operands[2]: [S: 03_TAX_YEARS/TY_2025/Investments/1099B_Brightfield.md 1e] | current |
-| C-2025-02 | 2025 capital loss carryover | capital_loss_carryover | {"limit":"3,000","lt_carryover_in":"2,000","lt_net_before_carryover":"500.00","st_carryover_in":"0","st_net_before_carryover":"0","taxable_income":"150,000"} | {"deduction_used":"1500.00","lt_carryover_out":"0","st_carryover_out":"0","total_carryover_out":"0"} | taxable_income: [S: 03_TAX_YEARS/TY_2025/WORKING/RETURN_RECONSTRUCTION.md line 15]; st_net_before_carryover: [S: 03_TAX_YEARS/TY_2025/Investments/1099B_Brightfield.md 2 Term]; lt_net_before_carryover: [C-2025-01]; st_carryover_in: [C-2024-03:st_carryover_out]; lt_carryover_in: [C-2024-03:lt_carryover_out]; limit: [S: 02_RESEARCH/LAW_REFRESH_CURRENT.md §1211(b)] | current |
+| C-2025-02 | 2025 capital loss carryover | capital_loss_carryover | {"limit":"3,000","lt_carryover_in":"2,000","lt_net_before_carryover":"500.00","st_carryover_in":"0","st_net_before_carryover":"0","taxable_income":"150,000"} | {"deduction_used":"1500.00","lt_carryover_out":"0","st_carryover_out":"0","total_carryover_out":"0","worksheet_line4":"1500.00"} | taxable_income: [S: 03_TAX_YEARS/TY_2025/WORKING/RETURN_RECONSTRUCTION.md line 15]; st_net_before_carryover: [S: 03_TAX_YEARS/TY_2025/Investments/1099B_Brightfield.md 2 Term]; lt_net_before_carryover: [C-2025-01]; st_carryover_in: [C-2024-03:st_carryover_out]; lt_carryover_in: [C-2024-03:lt_carryover_out]; limit: [S: 02_RESEARCH/LAW_REFRESH_CURRENT.md §1211(b)] | current |
 ```
 
 Once the 2025 return is filed and final, its row in `04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md` cites those rows:
@@ -71,15 +71,15 @@ Once the 2025 return is filed and final, its row in `04_LONG_TERM_RECORDS/CARRYF
 ```markdown
 | Year | Opening | Current-year result | Deduction used | Closing |
 |---|---|---|---|---|
-| 2025 | 2,000 [C-2024-03:total_carryover_out] | 500.00 [C-2025-01] | 1,500 [C-2025-02:deduction_used] | 0 [C-2025-02:total_carryover_out] |
+| 2025 | 2,000 [C-2024-03:total_carryover_out] | 500.00 [C-2025-01] | 1,500 [C-2025-02:worksheet_line4] | 0 [C-2025-02:total_carryover_out] |
 ```
 
 The 500 gain absorbs 500 of the 2,000 carried in. The remaining 1,500 is below the 3,000 limit, so all of it is deducted and nothing carries into 2026.
 
 ## What the recheck also checks
 
-- **Ledger chain.** Each row's Opening equals the previous row's Closing. A carryforward Closing is tagged `…:total_carryover_out` from a `capital_loss_carryover` row.
-- **Amendment windows.** In `AMENDMENT_WINDOW.md`, the `Unadjusted deadline:` and `Refund-claim deadline:` lines each hold a date tagged to a `refund_deadline` row's `unadjusted_deadline` or `final_deadline`, on the same line as the label. If the row says `needs_review`, the Refund-claim line says "needs review" with the tag and no date.
+- **Ledger chain.** Each row's Opening equals the previous row's Closing. A carryforward Closing is tagged `…:total_carryover_out` and Deduction used `…:worksheet_line4`, both from a `capital_loss_carryover` row.
+- **Amendment windows.** Compute the `refund_deadline` row before you write `AMENDMENT_WINDOW.md`. Its `Unadjusted deadline:` and `Refund-claim deadline:` lines each hold a date tagged to that row's `unadjusted_deadline` or `final_deadline`, on the same line as the label. When the row's status is `needs_review`, a line whose date is empty says "needs review" with its tag instead of a date; that is always the Refund-claim line, and also the Unadjusted line when that date is empty too (a 29 February date). If you can't compute the row yet, leave both deadline lines out and record why under "Missing evidence".
 - **Filing readiness.** The exact line `Filing readiness: READY` in `FILING_CHECKLIST.md` triggers a recheck of the whole workspace. The checklist then needs a `## Inputs to verify` section with a `- <value> [S: <ref> …]` line for every source-cited value in that year's `WORKING/` files, in `04_LONG_TERM_RECORDS/`, and in the year's current calculation inputs. Ask the user to tick each one against the paper document. Write the READY line only after the user approves the filing package.
 - **File names.** Spell `CALCULATIONS.md`, `FILING_CHECKLIST.md`, `AMENDMENT_WINDOW.md`, `FACT_REGISTER.md` and `SOURCE_LEDGER.md` exactly. A casing variant is blocked.
 

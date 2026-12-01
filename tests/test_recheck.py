@@ -213,10 +213,11 @@ def test_scan_rejects_malformed_trace():
 def test_parse_trace_forms():
     assert parse_trace("[C-2024-01]") == Trace("calc", "C-2024-01", None)
     assert parse_trace("[C-2024-123:st_carryover_out]") == Trace("calc", "C-2024-123", "st_carryover_out")
+    assert parse_trace("[C-2024-03:worksheet_line4]") == Trace("calc", "C-2024-03", "worksheet_line4")
     assert parse_trace("[S: 00_CONTROL/FACT_REGISTER.md]") == Trace("source", "00_CONTROL/FACT_REGISTER.md", None)
     assert parse_trace("[S: TY_2024/1099s/B.md p.2 box 1e]") == Trace("source", "TY_2024/1099s/B.md", "p.2 box 1e")
     assert parse_trace("[U: 2026-11-20]") == Trace("user", "2026-11-20", None)
-    for bad in ("[C-24-1]", "[C-2024-1]", "[C-2024-01:Total]", "[S: ]", "[U: 2026-13-40]", "[U: soon]", "C-2024-01"):
+    for bad in ("[C-24-1]", "[C-2024-1]", "[C-2024-01:Total]", "[C-2024-01:4line]", "[S: ]", "[U: 2026-13-40]", "[U: soon]", "C-2024-01"):
         with pytest.raises(RecheckError):
             parse_trace(bad)
 
@@ -312,6 +313,27 @@ def test_parse_calc_sheet_error_names_line():
         parse_calc_sheet(_sheet('| C-2024-01 | x | arithmetic | {"a":1} | {"result":"1"} | | current |'))
 
 
+@pytest.mark.parametrize(
+    "inputs, result",
+    [
+        # An integer anywhere but a top-level "places" in Inputs.
+        ('{"op":"add","operands":[1,"2"]}', '{"result":"3"}'),
+        ('{"op":"round","operands":["1"],"places":0,"rounding":"down","extra":2}', '{"result":"1"}'),
+        ('{"op":"round","operands":["1"],"rounding":"down","nested":{"places":2}}', '{"result":"1"}'),
+        ('{"op":"round","operands":["1"],"places":true,"rounding":"down"}', '{"result":"1"}'),
+        # No integer anywhere in Result, not even under "places".
+        ('{"op":"add","operands":["1"]}', '{"result":1}'),
+        ('{"op":"add","operands":["1"]}', '{"result":"1","places":2}'),
+        # Floats stay rejected, "places" included.
+        ('{"op":"round","operands":["1"],"places":2.0,"rounding":"down"}', '{"result":"1"}'),
+    ],
+)
+def test_parse_calc_sheet_rejects_stray_numbers(inputs, result):
+    row = "| C-2024-01 | x | arithmetic | %s | %s | | current |" % (inputs, result)
+    with pytest.raises(RecheckError, match="^3: "):
+        parse_calc_sheet(_sheet(row))
+
+
 def test_parse_calc_sheet_empty_table():
     assert parse_calc_sheet(CALC_HEADER + "\n|---|---|---|---|---|---|---|\n") == []
 
@@ -364,7 +386,8 @@ CLC_SOURCES = (
 
 def _clc_row(row_id="C-2024-01", total="0", status="current", sources=CLC_SOURCES, inputs=CLC_INPUTS):
     result = (
-        '{"deduction_used":"1000","st_carryover_out":"0","lt_carryover_out":"0","total_carryover_out":"%s"}' % total
+        '{"deduction_used":"1000","worksheet_line4":"1000","st_carryover_out":"0","lt_carryover_out":"0",'
+        '"total_carryover_out":"%s"}' % total
     )
     return "| %s | Capital loss carryover | capital_loss_carryover | %s | %s | %s | %s |" % (
         row_id,
@@ -482,6 +505,29 @@ def test_calc_row_calc_source_checked(tmp_path):
     bad = _clc_row("C-2024-02", sources=CLC_SOURCES.replace("taxable_income: [S: %s line 15]" % F1040, "taxable_income: [C-2024-01]"))
     problems = _check(tmp_path, {}, {SHEET_2024: _calc_sheet(add, bad)})
     assert len(problems) == 1 and "taxable_income" in problems[0] and "C-2024-01" in problems[0]
+
+
+def test_divide_and_round_rows_from_server_output_recheck_clean(tmp_path):
+    # Inputs and Result copied from the taxcalc server's own output lines.
+    src = "03_TAX_YEARS/TY_2024/Filing/split.md"
+    divide = (
+        '| C-2024-01 | Split | arithmetic | {"op":"divide","operands":["10,000","3"],"places":2,"rounding":"half_up"} '
+        '| {"result":"3333.33"} | operands[0]: [S: %s]; operands[1]: [S: %s] | current |' % (src, src)
+    )
+    round_row = (
+        '| C-2024-02 | Whole dollars | arithmetic | {"op":"round","operands":["1,234.5678"],"places":0,"rounding":"down"} '
+        '| {"result":"1234"} | operands[0]: [S: %s] | current |' % src
+    )
+    notes = "Each share is $3,333.33 [C-2024-01]; rounded $1,234 [C-2024-02].\n"
+    disk = {src: "Total 10,000 split 3 ways; interest 1,234.5678\n"}
+    overlay = {SHEET_2024: _calc_sheet(divide, round_row), "00_CONTROL/NOTES.md": notes}
+    assert _check(tmp_path, disk, overlay) == []
+    wrong = _calc_sheet(divide.replace('"places":2', '"places":3'), round_row)
+    problems = _check(tmp_path, disk, {SHEET_2024: wrong})
+    assert len(problems) == 1 and "recomputes to 3333.333" in problems[0]
+    out_of_range = _calc_sheet(divide.replace('"places":2', '"places":7'), round_row)
+    problems = _check(tmp_path, disk, {SHEET_2024: out_of_range})
+    assert len(problems) == 1 and "does not recompute" in problems[0]
 
 
 def test_calc_id_year_and_duplicates_block(tmp_path):
@@ -673,6 +719,37 @@ def test_deadline_line_untagged_blocks(tmp_path):
     assert len(problems) == 1 and problems[0].startswith(AW + ":3: ") and "refund_deadline" in problems[0]
     problems = _check(tmp_path, disk, {AW: DEADLINES.replace(" 2026-04-15 [C-2022-01:final_deadline]", "")})
     assert len(problems) == 1 and problems[0].startswith(AW + ":3: ")
+
+
+def test_deadline_lines_needs_review_when_both_dates_are_empty(tmp_path):
+    # 29 February deemed filing date: no anniversary, so neither date is computed.
+    aw = "03_TAX_YEARS/TY_2026/WORKING/AMENDMENT_WINDOW.md"
+    sheet = "03_TAX_YEARS/TY_2026/WORKING/CALCULATIONS.md"
+    src = "03_TAX_YEARS/TY_2026/Filing/acceptance.md"
+    row = (
+        '| C-2026-01 | Refund window | refund_deadline | {"due_date":"2027-04-15","filing_date":"2028-02-29",'
+        '"flags":[],"holidays":[],"payments":[{"date":"2027-04-15","kind":"withholding"}]} | '
+        '{"deemed_filing_date":"2028-02-29","final_deadline":"","latest_deemed_payment":"2027-04-15",'
+        '"status":"needs_review","three_year_date":"","two_year_date":"2029-04-15","unadjusted_deadline":""} | '
+        "due_date: [S: %s]; filing_date: [S: %s]; payments[0].date: [S: %s] | current |" % (src, src, src)
+    )
+    disk = {src: "Filed 2028-02-29. Due 2027-04-15.\n", sheet: CALC_HEADER + "\n" + SEP7 + "\n" + row + "\n"}
+    review = (
+        "# Amendment window\n"
+        "Unadjusted deadline: needs review [C-2026-01:unadjusted_deadline]\n"
+        "Refund-claim deadline: needs review [C-2026-01:final_deadline]\n"
+    )
+    assert _check(tmp_path, disk, {aw: review}) == []
+    dated = review.replace("needs review [C-2026-01:unadjusted_deadline]", "2031-02-28 [C-2026-01:unadjusted_deadline]")
+    problems = _check(tmp_path, disk, {aw: dated})
+    assert problems and all(p.startswith(aw + ":2: ") for p in problems)
+
+
+def test_deadline_unadjusted_line_keeps_its_date_when_only_flags_need_review(tmp_path):
+    disk = {ACCEPT: "Filed March 1, 2023. Due 2023-04-15. Withholding 2023-04-15.\n"}
+    both = DEADLINES.replace("2026-04-15 [C-2022-01:", "needs review [C-2022-01:")
+    problems = _check(tmp_path, disk, {SHEET_2022: _deadline_sheet('["disability"]'), AW: both})
+    assert len(problems) == 1 and problems[0].startswith(AW + ":2: ")
 
 
 READY_CHECKLIST = (

@@ -194,7 +194,13 @@ def test_deduction_used_is_the_1212b2_worksheet_line_4_amount():
     assert "§1212(b)(2)" in text
     assert "Capital Loss Carryover Worksheet line 4" in text
     assert "not the Schedule D line 21 deduction" in text
-    assert "taxable income before the capital-loss deduction is below" in text
+    assert "before the capital-loss deduction" not in text
+    assert "Form 1040 line 15 taxable income, figured after the capital-loss deduction, is negative" in text
+    flat = " ".join(text.split())
+    assert "always tagged `[C-YYYY-NN:worksheet_line4]`" in flat
+    assert "`subtract` row" not in flat
+    ledger_format = next(line for line in text.splitlines() if line.startswith("| YYYY |"))
+    assert "[C-YYYY-NN:worksheet_line4]" in ledger_format and ":deduction_used]" not in ledger_format
 
 
 def test_low_taxable_income_does_not_shrink_the_annual_limit():
@@ -361,16 +367,86 @@ def test_calc_skill_has_startup_race_rule():
     ) in text
 
 
-def test_calc_skill_worked_example_rechecks_clean():
-    """The skill's example rows parse and recompute to the results they show."""
+SAMPLE = ROOT / "examples" / "sample-household"
+CALC_HEADER_LINES = "| ID | Purpose | Function | Inputs | Result | Sources | Status |\n|---|---|---|---|---|---|---|\n"
+LEDGER_HEADER_LINES = LEDGER_HEADER + "\n|---|---|---|---|---|\n"
+
+
+def _prior_year_row() -> str:
+    """The reconciled TY_2024 row (C-2024-03) the example's carry-in tags point to."""
+    import json
+
     import taxcalc_math
-    from taxcalc_recheck import parse_calc_sheet
+
+    notes = "03_TAX_YEARS/TY_2024/WORKING/RECONCILIATION_NOTES.md"
+    filed = "03_TAX_YEARS/TY_2024/Filing/Form_1040_Summary.md"
+    inputs = {
+        "limit": "3,000",
+        "lt_carryover_in": "4,000",
+        "lt_net_before_carryover": "-1,000",
+        "st_carryover_in": "0",
+        "st_net_before_carryover": "0",
+        "taxable_income": "188,800",
+    }
+    result = taxcalc_math.capital_loss_carryover(**inputs)
+    assert result["total_carryover_out"] == "2000"
+    sources = {
+        "taxable_income": "[S: %s line 15]" % filed,
+        "st_net_before_carryover": "[S: %s]" % notes,
+        "lt_net_before_carryover": "[S: %s 8b]" % filed,
+        "st_carryover_in": "[S: %s]" % notes,
+        "lt_carryover_in": "[S: %s]" % notes,
+        "limit": "[S: 02_RESEARCH/LAW_REFRESH_CURRENT.md]",
+    }
+    compact = lambda data: json.dumps(data, separators=(",", ":"), sort_keys=True)  # noqa: E731
+    return "| C-2024-03 | 2024 capital loss carryover | capital_loss_carryover | %s | %s | %s | current |" % (
+        compact(inputs),
+        compact(result),
+        "; ".join("%s: %s" % item for item in sources.items()),
+    )
+
+
+def test_calc_skill_worked_example_rechecks_clean(tmp_path):
+    """The skill's example rows and ledger line pass the real recheck on the sample household."""
+    import shutil
+
+    import taxcalc_math
+    from taxcalc_recheck import Change, parse_calc_sheet, recheck
 
     text = skill_text(CALC_SKILL)
-    header = "| ID | Purpose | Function | Inputs | Result | Sources | Status |"
     rows = [line for line in text.splitlines() if line.startswith("| C-2025-")]
-    assert len(rows) >= 2
-    parsed = parse_calc_sheet("\n".join([header, "|---|---|---|---|---|---|---|", *rows]) + "\n")
+    ledger_rows = [line for line in text.splitlines() if line.startswith("| 2025 |")]
+    assert len(rows) >= 2 and len(ledger_rows) == 1
+    assert "[C-2025-02:worksheet_line4]" in ledger_rows[0]
+
+    root = tmp_path / "ws"
+    shutil.copytree(SAMPLE, root)
+    stubs = {
+        "02_RESEARCH/LAW_REFRESH_CURRENT.md": "Capital loss limit, §1211(b), joint return: 3,000.\n",
+        "03_TAX_YEARS/TY_2025/WORKING/RETURN_RECONSTRUCTION.md": "Projected Form 1040 line 15: 150,000.\n",
+        "03_TAX_YEARS/TY_2024/WORKING/RECONCILIATION_NOTES.md": (
+            "Short-term activity: 0. Reconciled carryover in: 4,000 (reported 5,000).\n"
+        ),
+        "03_TAX_YEARS/TY_2024/WORKING/CALCULATIONS.md": CALC_HEADER_LINES + _prior_year_row() + "\n",
+    }
+    for rel, body in stubs.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body, encoding="utf-8")
+    changes = [
+        Change(
+            path="03_TAX_YEARS/TY_2025/WORKING/CALCULATIONS.md",
+            kind="content",
+            content=CALC_HEADER_LINES + "\n".join(rows) + "\n",
+        ),
+        Change(
+            path="04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md",
+            kind="content",
+            content="## Capital loss\n\n" + LEDGER_HEADER_LINES + ledger_rows[0] + "\n",
+        ),
+    ]
+    assert recheck(root, changes) == []
+
+    parsed = parse_calc_sheet(CALC_HEADER_LINES + "\n".join(rows) + "\n")
     for row in parsed:
         computed = taxcalc_math.FUNCTIONS[row.function](**row.inputs)
         assert computed == row.result, row.id
@@ -383,6 +459,7 @@ def test_calc_skill_worked_example_rechecks_clean():
     carryover = next(row for row in parsed if row.function == "capital_loss_carryover")
     assert carryover.result["total_carryover_out"] == "0"
     assert carryover.result["deduction_used"] == "1500.00"
+    assert carryover.result["worksheet_line4"] == "1500.00"
 
 
 def test_calc_template_header_exact():
@@ -397,9 +474,19 @@ def test_amendment_template_has_tagged_deadline_lines():
     lines = AMENDMENT_TEMPLATE.read_text(encoding="utf-8").splitlines()
     unadjusted = [line for line in lines if line.startswith("Unadjusted deadline:")]
     final = [line for line in lines if line.startswith("Refund-claim deadline:")]
-    assert len(unadjusted) == 1 and "[C-YYYY-NN:unadjusted_deadline]" in unadjusted[0]
-    assert len(final) == 1 and "[C-YYYY-NN:final_deadline]" in final[0]
+    assert len(unadjusted) == 1 and "<C-YYYY-NN:unadjusted_deadline>" in unadjusted[0]
+    assert len(final) == 1 and "<C-YYYY-NN:final_deadline>" in final[0]
     text = "\n".join(lines)
+    # Placeholders must not look like a (malformed) trace the recheck would try to read.
+    assert "[C-YYYY" not in text
+    flat = " ".join(text.split())
+    for phrase in (
+        "Replace each <…> placeholder",
+        "Compute that row before you write this file",
+        "leave both deadline lines out and record why under \"Missing evidence\"",
+        "the Unadjusted line too when its date is empty",
+    ):
+        assert phrase in flat, phrase
     for flag in ("timely_mailing", "disaster_postponement", "disability"):
         assert flag in text, flag
     assert "15th day of the fourth month" in text

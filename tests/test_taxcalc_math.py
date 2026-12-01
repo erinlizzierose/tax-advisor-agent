@@ -203,6 +203,7 @@ def _clc(*args):
 def test_clc_gain_absorbs_carryover():
     assert _clc("150000", "0", "500", "0", "2000", "3000") == {
         "deduction_used": "1500",
+        "worksheet_line4": "1500",
         "st_carryover_out": "0",
         "lt_carryover_out": "0",
         "total_carryover_out": "0",
@@ -212,6 +213,7 @@ def test_clc_gain_absorbs_carryover():
 def test_clc_plain_lt_loss():
     assert _clc("100000", "0", "-10000", "0", "0", "3000") == {
         "deduction_used": "3000",
+        "worksheet_line4": "3000",
         "st_carryover_out": "0",
         "lt_carryover_out": "7000",
         "total_carryover_out": "7000",
@@ -219,8 +221,11 @@ def test_clc_plain_lt_loss():
 
 
 def test_clc_negative_taxable_income():
+    # Net loss with negative taxable income: worksheet line 4 (1,000) is below the
+    # Schedule D line 21 deduction (3,000), so more carries forward.
     assert _clc("-2000", "0", "-10000", "0", "0", "3000") == {
         "deduction_used": "3000",
+        "worksheet_line4": "1000",
         "st_carryover_out": "0",
         "lt_carryover_out": "9000",
         "total_carryover_out": "9000",
@@ -230,6 +235,7 @@ def test_clc_negative_taxable_income():
 def test_clc_st_loss_lt_gain():
     assert _clc("50000", "-4000", "1000", "0", "0", "3000") == {
         "deduction_used": "3000",
+        "worksheet_line4": "3000",
         "st_carryover_out": "0",
         "lt_carryover_out": "0",
         "total_carryover_out": "0",
@@ -239,6 +245,7 @@ def test_clc_st_loss_lt_gain():
 def test_clc_both_losses():
     assert _clc("80000", "-6000", "-2000", "0", "0", "3000") == {
         "deduction_used": "3000",
+        "worksheet_line4": "3000",
         "st_carryover_out": "3000",
         "lt_carryover_out": "2000",
         "total_carryover_out": "5000",
@@ -248,10 +255,29 @@ def test_clc_both_losses():
 def test_clc_separate_return_limit():
     assert _clc("80000", "0", "-5000", "0", "0", "1500") == {
         "deduction_used": "1500",
+        "worksheet_line4": "1500",
         "st_carryover_out": "0",
         "lt_carryover_out": "3500",
         "total_carryover_out": "3500",
     }
+
+
+def test_clc_negative_taxable_income_with_net_gain():
+    assert _clc("-11195", "1325", "5884", "0", "0", "3000") == {
+        "deduction_used": "0",
+        "worksheet_line4": "0",
+        "st_carryover_out": "0",
+        "lt_carryover_out": "0",
+        "total_carryover_out": "0",
+    }
+
+
+def test_clc_worksheet_line4_is_capped_by_line3():
+    # Line 3 = max(0, -500 + 3,000) = 2,500; line 4 = min(3,000, 2,500).
+    result = _clc("-500", "-1000", "-4000", "0", "0", "3000")
+    assert result["deduction_used"] == "3000"
+    assert result["worksheet_line4"] == "2500"
+    assert result["total_carryover_out"] == "2500"
 
 
 def test_clc_rejects_negative_carryover_in():
