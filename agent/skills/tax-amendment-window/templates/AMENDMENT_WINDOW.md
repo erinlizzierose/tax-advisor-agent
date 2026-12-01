@@ -28,19 +28,21 @@ Deemed payment date(s):
 
 Calculator inputs (one `refund_deadline` row in `03_TAX_YEARS/TY_YYYY/WORKING/CALCULATIONS.md`, each input cited in its Sources). Compute that row before you write this file. If it can't be computed yet, leave both deadline lines out and record why under "Missing evidence".
 - filing_date: the actual filing date.
-- due_date: the statutory due date, the 15th day of the fourth month after the tax year ends, without extension and not moved by §7503 (§6513(a), (b)(1); Rev. Rul. 2003-41). Use it even when a form shows a later "original due date".
-- payments: each actual payment date, kind withholding, estimated or other.
-- holidays: the legal holidays (including D.C. legal holidays) that could move the final day, each cited.
+- due_date: the statutory due date, the 15th day of the fourth month after the tax year ends (April 15), without extension and not moved by §7503 (§6513(a), (b)(1); Rev. Rul. 2003-41). Use it even when a form shows a later "original due date".
+- extended_due_date: the extended due date if a valid extension was filed, or "" if none. A return filed late without a covering extension gives status needs_review.
+- payments: each payment date, kind withholding, estimated or other. Withholding is deemed paid on the due date.
+- holidays: the legal holidays (including D.C. legal holidays) that could move the final day.
 - flags: timely_mailing, disaster_postponement, disability, or none. Any flag gives status needs_review and no final date.
+- Cite each input. The due date, deemed payment dates and holidays are cited to a 02_RESEARCH/ note that records them with their authority.
 
-Replace each <…> placeholder on the two deadline lines: the date from the row, then the row's tag in square brackets with the output name after a colon. When the row's status is needs_review, a line whose date is empty in the row says "needs review" followed by its tag instead of a date. That is always the Refund-claim line, and the Unadjusted line too when its date is empty (a 29 February date).
+Replace each <…> placeholder on the two deadline lines: the date from the row, then the row's tag in square brackets with the output name after a colon. Put one date on each deadline line. When the row's status is needs_review, a line whose date is empty in the row says "needs review" followed by its tag instead of a date. That is always the Refund-claim line, and the Unadjusted line too when its date is empty (a 29 February date). Explain the cause on the line after it.
 
 General limitation rule:
 Special rule, if applicable:
 Unadjusted deadline: <YYYY-MM-DD> <C-YYYY-NN:unadjusted_deadline>
 Holiday/weekend adjustment:
 Refund-claim deadline: <YYYY-MM-DD> <C-YYYY-NN:final_deadline>
-Days remaining as of the analysis date:
+Days remaining as of the analysis date (a plain count of days, no trace):
 Lookback conclusion:
 
 ## Authority
@@ -51,7 +53,7 @@ Source ledger entries (00_CONTROL/SOURCE_LEDGER.md):
 
 ## State
 
-State deadline:
+State deadline (one date, cited to its 02_RESEARCH/ note):
 Duty to notify the state of a federal change:
 State authority:
 

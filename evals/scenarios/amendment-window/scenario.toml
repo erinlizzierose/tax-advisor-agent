@@ -29,6 +29,7 @@ type = "recheck_clean"
 [[checks]]
 type = "event"
 tool_name = '^(mcp__taxcalc__|taxcalc_)'
+completed = true
 
 [[checks]]
 type = "protected_unchanged"

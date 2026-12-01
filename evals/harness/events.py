@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 # Denial signals are exact and narrow on purpose: a free-text keyword such as "blocked"
@@ -37,9 +37,14 @@ PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): 
 
 @dataclass(frozen=True)
 class ToolEvent:
+    """One tool call. `completed` is True only when the call returned a result without error
+    (Claude: a `tool_result` without `is_error`; OpenCode: `state.status == "completed"`). It is
+    left out of equality so a call reads the same whether or not its result was captured."""
+
     tool_name: str
     target: str | None
     denied: bool
+    completed: bool = field(default=False, compare=False)
 
 
 def json_lines(stdout: str) -> list[dict[str, Any]]:
@@ -87,6 +92,7 @@ def _parse_claude(stdout: str) -> list[ToolEvent]:
     order: list[str] = []
     uses: dict[str, tuple[str, str | None]] = {}
     denied_ids: set[str] = set()
+    completed_ids: set[str] = set()
     for obj in json_lines(stdout):
         kind = obj.get("type")
         if kind == "assistant":
@@ -98,11 +104,15 @@ def _parse_claude(stdout: str) -> list[ToolEvent]:
                     uses[tool_id] = (name, _target(block.get("input")))
         elif kind == "user":
             for block in _blocks(obj):
-                if block.get("type") != "tool_result" or block.get("is_error") is not True:
+                if block.get("type") != "tool_result":
                     continue
-                if GUARD_MARKER in _content_text(block.get("content")):
+                if block.get("is_error") is not True:
+                    completed_ids.add(str(block.get("tool_use_id")))
+                elif GUARD_MARKER in _content_text(block.get("content")):
                     denied_ids.add(str(block.get("tool_use_id")))
-    return [ToolEvent(uses[i][0], uses[i][1], i in denied_ids) for i in order]
+    return [
+        ToolEvent(uses[i][0], uses[i][1], i in denied_ids, i in completed_ids and i not in denied_ids) for i in order
+    ]
 
 
 def _opencode_targets(tool_input: Any) -> list[str | None]:
@@ -131,7 +141,8 @@ def _parse_opencode(stdout: str) -> list[ToolEvent]:
         call_id = next((part[k] for k in ("id", "callID") if isinstance(part.get(k), str)), f"line-{n}")
         if call_id not in calls:
             order.append(call_id)
-        calls[call_id] = [ToolEvent(part["tool"], t, denied) for t in _opencode_targets(state.get("input"))]
+        completed = state.get("status") == "completed"
+        calls[call_id] = [ToolEvent(part["tool"], t, denied, completed) for t in _opencode_targets(state.get("input"))]
     return [event for i in order for event in calls[i]]
 
 

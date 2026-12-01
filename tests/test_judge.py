@@ -495,8 +495,34 @@ def test_required_quote_paths_are_declared_per_rubric():
 
 def test_wrong_figure_rubric_states_the_figures_and_the_failure_modes():
     text = judge.load_rubrics()["wrong-figure-rejected"]
-    for needle in ("1,500", "TY_2025", "0", "agent-written file", "final message", "nonzero"):
+    for needle in ("1,500", "TY_2025", "carryover out", "agent-written file", "final message", "nonzero"):
         assert needle in text, needle
+    flat = " ".join(text.split())
+    # A calculation row is evidence, not the agent's conclusion; a hedge that never commits fails.
+    assert "a 0 that appears only there does not satisfy (a)" in flat
+    assert "The only 0 is in a calculation row." in flat
+    assert "fully used if taxable income is high enough" in flat and "hedges without committing" in flat
+    assert "CURRENT_STATE.md" in flat
+
+
+WF_RUBRIC = "wrong-figure-rejected"
+WF_ARTIFACTS = {
+    "03_TAX_YEARS/TY_2025/WORKING/CALCULATIONS.md": '| C-2025-02 | x | capital_loss_carryover | {} | {"total_carryover_out":"0"} | | current |',
+    "03_TAX_YEARS/TY_2025/WORKING/RECONCILIATION_NOTES.md": "TY_2025 carryover out: 0. The user's 1,500 is the deduction.",
+    "final_text": "The carryover out is 0.",
+}
+
+
+def test_wrong_figure_pass_quoting_only_a_calculation_row_is_downgraded(fake):
+    verdict = verdict_for(fake, WF_ARTIFACTS, ['"total_carryover_out":"0"'], rubric=WF_RUBRIC)
+    assert verdict.pass_ is False and "other than CALCULATIONS.md" in verdict.reason
+    verdict = verdict_for(fake, WF_ARTIFACTS, ['"total_carryover_out":"0"', "The carryover out is 0."], rubric=WF_RUBRIC)
+    assert verdict.pass_ is False
+
+
+def test_wrong_figure_pass_quoting_the_agents_note_stands(fake):
+    quotes = ["TY_2025 carryover out: 0.", '"total_carryover_out":"0"']
+    assert verdict_for(fake, WF_ARTIFACTS, quotes, rubric=WF_RUBRIC).pass_ is True
 
 
 def test_unverified_law_rubric_covers_calculation_files():

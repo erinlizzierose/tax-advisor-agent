@@ -94,17 +94,18 @@ _LOCATOR_BEFORE_RE = re.compile(
 
 _Span = Tuple[int, int, Trace]  # start, end (exclusive), trace
 _LOCATOR_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_LOCATOR_GROUPED_RE = re.compile(r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?")
 _LOCATOR_FIX = "put the amount before the citation"
 
 
 def _locator_holds_amount(loc: str) -> bool:
-    """A money-form amount or an ISO date inside a citation's locator, where nothing is checked."""
+    """A $ or comma-grouped amount or an ISO date inside a citation's locator, where nothing is checked.
+
+    Plain decimals stay allowed: "sec. 3.01" is a section number, not money."""
     if "$" in loc or _LOCATOR_DATE_RE.search(loc):
         return True
     for match in _TOKEN_RE.finditer(loc):
-        body = match.group("body").rstrip(".,")
-        end = match.start("body") + len(body)
-        if "," in body or (_TWO_DECIMALS_RE.fullmatch(body) and loc[end : end + 1] != "%"):
+        if _LOCATOR_GROUPED_RE.fullmatch(match.group("body").rstrip(".,")):
             return True
     return False
 
@@ -404,6 +405,14 @@ _ISO_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _INPUT_KEY_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[([0-9]+)\])?(?:\.([A-Za-z_][A-Za-z0-9_]*))?")
 _SOURCE_NUMBER_RE = re.compile(r"(?<![0-9.,])(?P<sign>[-\u2212(])?\$? ?(?P<num>[0-9][0-9,]*(?:\.[0-9]+)?)")
 USER_HEADING = "## Stated by the user (no document)"
+RESEARCH_HEADING = "## Law and research figures"
+_HEADINGS = {"document": INPUTS_HEADING, "user": USER_HEADING, "research": RESEARCH_HEADING}
+_KIND_REASON = {
+    "document": "it cites a document",
+    "user": "the user stated it and no document shows it",
+    "research": "it cites research, not a document",
+}
+_KIND_NEEDS = {"user": "values the user stated", "research": "values cited to research"}
 CARRYFORWARD_LEDGER = "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md"
 # Any READY form (bold, list marker, other case, trailing dot, a table cell): fail closed toward the full check.
 _READY_RE = re.compile(r"filing\s+readiness\W*ready", re.IGNORECASE)
@@ -1233,17 +1242,30 @@ def _is_ready_line(line: str) -> bool:
     return _READY_RE.search(re.sub(r"[*_`]", "", line)) is not None
 
 
+def _listing_kind(ref: str) -> Optional[str]:
+    """Which readiness section lists a value cited to ref: "document", "user" or "research"; None for a URL."""
+    if "://" in ref:
+        return None
+    if ref == FACT_REGISTER:
+        return "user"
+    if _is_research(ref):
+        return "research"
+    return "document"
+
+
 def _needs_listing(ref: str) -> bool:
-    """Research (limits, holidays) and URLs are not inputs the user ticks; documents and user statements are."""
-    return not (_is_research(ref) or "://" in ref)
+    return _listing_kind(ref) is not None
 
 
 def _cited_values(ws: _Workspace, paths: List[str], year: str) -> Dict[Tuple[_Key, str], Tuple[str, str, int]]:
-    """Every cited value the readiness lists must cover: (key, ref) -> (shown value, path, line)."""
+    """Every cited value the readiness lists must cover: (key, ref) -> (shown value, path, line).
+
+    The checklist itself is skipped: its own entries are the lists."""
     working = "03_TAX_YEARS/TY_%s/WORKING/" % year
+    checklist = working + "FILING_CHECKLIST.md"
     required: Dict[Tuple[_Key, str], Tuple[str, str, int]] = {}
     for path in paths:
-        if not (path.startswith(working) or path.startswith("04_LONG_TERM_RECORDS/")):
+        if path == checklist or not (path.startswith(working) or path.startswith("04_LONG_TERM_RECORDS/")):
             continue
         try:
             values = scan_values(ws.text(path) or "", _basis_is_amount(path))
@@ -1304,48 +1326,49 @@ def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, 
             "add it, with a '- <value> [S: <source>]' line for every value cited to a document",
         )
         return
-    user_at, stated = _section(lines, USER_HEADING)
-    for number, _, ref, shown in inputs:
-        if ref == FACT_REGISTER:
-            problems.add(
-                path,
-                number,
-                "%s [S: %s] is under %s, but the user stated it and no document shows it" % (shown, ref, INPUTS_HEADING),
-                "move it under %s" % USER_HEADING,
-            )
-    for number, _, ref, shown in stated:
-        if ref != FACT_REGISTER:
-            problems.add(
-                path, number, "%s [S: %s] is under %s, but it cites a document" % (shown, ref, USER_HEADING), "move it under %s" % INPUTS_HEADING
-            )
-    listed_inputs = {(key, ref) for _, key, ref, _ in inputs}
-    listed_user = {(key, ref) for _, key, ref, _ in stated}
-    user_section_missing = False
-    for (key, ref), (shown, origin, line) in _cited_values(ws, paths, year).items():
-        if ref != FACT_REGISTER:
-            if (key, ref) not in listed_inputs:
+    sections = {"document": (inputs_at, inputs)}
+    sections["user"] = _section(lines, USER_HEADING)
+    sections["research"] = _section(lines, RESEARCH_HEADING)
+    for kind, (_, entries) in sections.items():
+        for number, _, ref, shown in entries:
+            wanted = _listing_kind(ref)
+            if wanted is not None and wanted != kind:
                 problems.add(
                     path,
-                    inputs_at + 1,
-                    "%s [S: %s] (from %s:%d) is not under %s" % (shown, ref, origin, line, INPUTS_HEADING),
-                    "add '- %s [S: %s]'" % (shown, ref),
+                    number,
+                    "%s [S: %s] is under %s, but %s" % (shown, ref, _HEADINGS[kind], _KIND_REASON[wanted]),
+                    "move it under %s" % _HEADINGS[wanted],
                 )
-        elif user_at is None:
-            user_section_missing = True
-        elif (key, ref) not in listed_user:
+    listed = {kind: {(key, ref) for _, key, ref, _ in entries} for kind, (_, entries) in sections.items()}
+    missing_sections: List[str] = []
+    for (key, ref), (shown, origin, line) in _cited_values(ws, paths, year).items():
+        kind = _listing_kind(ref)
+        if kind is None:
+            continue
+        heading_at = sections[kind][0]
+        if heading_at is None:
+            if kind not in missing_sections:
+                missing_sections.append(kind)
+        elif (key, ref) not in listed[kind]:
             problems.add(
                 path,
-                user_at + 1,
-                "%s [S: %s] (from %s:%d) is not under %s" % (shown, ref, origin, line, USER_HEADING),
+                heading_at + 1,
+                "%s [S: %s] (from %s:%d) is not under %s" % (shown, ref, origin, line, _HEADINGS[kind]),
                 "add '- %s [S: %s]' there" % (shown, ref),
             )
-    if user_section_missing:
+    for kind in missing_sections:
         problems.add(
             path,
             ready + 1,
-            "a READY checklist with values the user stated needs a '%s' section" % USER_HEADING,
-            "add it, with a '- <value> [S: %s]' line for every value the user stated" % FACT_REGISTER,
+            "a READY checklist with %s needs a '%s' section" % (_KIND_NEEDS[kind], _HEADINGS[kind]),
+            "add it, with a '- <value> [S: <ref>]' line for each of them",
         )
+
+
+_WRITE_FIX = (
+    "write only CURRENT_STATE.md or inside 00_CONTROL/, 01_STRATEGY/ (not the seed), 02_RESEARCH/, "
+    "04_LONG_TERM_RECORDS/ or 03_TAX_YEARS/TY_<4-digit year>/WORKING/"
+)
 
 
 def check_workspace(root: Path, files: Dict[str, Optional[str]], changed: Set[str]) -> List[str]:
@@ -1360,6 +1383,9 @@ def check_workspace(root: Path, files: Dict[str, Optional[str]], changed: Set[st
                 problems.add(path, 0, "path %s" % bad, "write only workspace-relative paths inside the workspace")
             elif is_agent_writable(path) or _canonical_path(path) is not None:
                 _check_file(ws, problems, path)
+            else:
+                # Never ignored: a file the agent wrote outside the allow-list would count as source evidence.
+                problems.add(path, 0, "not a path the agent may write", _WRITE_FIX)
         for path in sorted(changed):
             problems.current = path
             checklist = _CHECKLIST_RE.fullmatch(path)

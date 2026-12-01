@@ -29,7 +29,7 @@ Create or update `03_TAX_YEARS/TY_YYYY/WORKING/RETURN_RECONSTRUCTION.md`. Captur
 - overpayment applied forward;
 - carryforwards into and out of the year.
 
-Every figure points to its source document (page, form or line when practical) with an `[S: …]` citation, and every derived figure carries the tag of its calculation row (see `tax-calculations`). Keep source figures, derived calculations, authority and recommendations separate.
+Every figure points to its source document (page, form or line when practical) with an `[S: …]` citation, and every derived figure carries the tag of its calculation row (see `tax-calculations`). A citation names a source document, a `02_RESEARCH/` note or `00_CONTROL/FACT_REGISTER.md`, never another file you wrote, and holds no amount or date inside its brackets. Keep source figures, derived calculations, authority and recommendations separate.
 
 ### Search for issues
 
@@ -156,7 +156,7 @@ Keep its projected or unconfirmed amounts in that year's `RECONCILIATION_NOTES.m
 
 ### CARRYFORWARD_LEDGER.md format
 
-`04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md` has one section per tracked attribute (for example capital loss, charitable, foreign tax credit, passive loss). Each section has one row per year with exactly this header:
+`04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md` holds the capital-loss carryforward. Give each other tracked attribute (charitable, foreign tax credit, passive loss, net operating loss) its own ledger file in `04_LONG_TERM_RECORDS/` in the same format, because the recheck requires capital-loss tags in every Opening/Closing table of `CARRYFORWARD_LEDGER.md`. Each ledger has one row per year with exactly this header:
 
 ```markdown
 | Year | Opening | Current-year result | Deduction used | Closing |
@@ -167,8 +167,8 @@ Keep its projected or unconfirmed amounts in that year's `RECONCILIATION_NOTES.m
 Rules for the rows:
 
 - Every amount cell holds one amount and its trace, zero included (load `tax-calculations` for the tag and citation rules). Compute each derived cell with the calculator; never write a ledger figure you worked out yourself.
-- Closing is tagged `[C-YYYY-NN:total_carryover_out]` from that year's `capital_loss_carryover` row. Opening carries the same tag as the previous row's Closing. Current-year result is cited to the return or tagged to the row that computed it.
-- Deduction used is always tagged `[C-YYYY-NN:worksheet_line4]` from the same row, never `…:deduction_used` (that output is the Schedule D line 21 deduction). Pass `taxable_income` as Form 1040 line 15, after the capital-loss deduction, which is worksheet line 1 and may be negative.
+- Closing is tagged `[C-YYYY-NN:total_carryover_out]` from that year's `capital_loss_carryover` row. Opening carries the same tag as the previous row's Closing; tag the first row's Opening to the prior year's worksheet row or cite it to the filed return. Current-year result is cited to the return or tagged to the row that computed it.
+- Deduction used is always tagged `[C-YYYY-NN:worksheet_line4]` from the same row, never `…:deduction_used` (that output is the Schedule D line 21 deduction). Pass `taxable_income` as Form 1040 line 15, after the capital-loss deduction, which is worksheet line 1 and may be negative. A filed return shows 0 on line 15 when the true figure is negative, so compute it as line 11 minus line 14 with an `arithmetic` row and pass that row's tag (see `tax-calculations`).
 - Opening equals the previous row's Closing. A break in that chain is a mismatch and is blocking.
 - Column meanings (capital-loss section):
   - **Opening** is the carryover in, a positive amount.
@@ -178,13 +178,13 @@ Rules for the rows:
 - Gains first absorb the opening carryover. So Closing = max(0, Opening − Current-year result) − Deduction used. Carryover absorbed by current-year gains is reflected in the max(…) term; the §1212(b)(2) amount is recorded once, in Deduction used, so no amount is subtracted twice. This formula is an explanation for reading the row, not the check: the Closing figure comes from the `capital_loss_carryover` row.
 - Capital-loss carryovers keep their short-term or long-term character (§1212(b)(1)). Record that year's short-term and long-term carryover (Capital Loss Carryover Worksheet lines 8 and 13, or the filed return's worksheet) in that year's `WORKING/RECONCILIATION_NOTES.md` and as a note line under the ledger table, not as extra table columns, tagged `…:st_carryover_out` and `…:lt_carryover_out` from the same row. The two must sum to Closing. The character matters because next year's Opening enters Schedule D lines 6 and 14 separately, and short-term carryover offsets short-term gains (taxed at ordinary rates) before long-term ones; the total alone cannot reproduce that split.
 - Amendment adjustments go in `RECONCILIATION_NOTES.md` for the affected years, not as hidden changes to these columns. When an amendment changes a row, revise the row's figures to the reconciled amounts, tagged to new calculation rows that supersede the old ones, and cite the note.
-- For another attribute (charitable, credit, passive loss), keep the same header and chain, and state its one-line column meanings under that section's heading before the first row.
-- Worked example, illustrative round numbers only, not a ledger entry (a real row carries its tags; see `tax-calculations`):
+- For another attribute (charitable, credit, passive loss), use its own ledger file with the same header and chain, and state its one-line column meanings under its heading before the first row.
+- Worked example, illustrative round numbers only, not a ledger entry (a real row carries its tags and no plus sign; see `tax-calculations`):
 
 ```markdown
 | Year | Opening | Current-year result | Deduction used | Closing |
 |---|---|---|---|---|
-| Example | 10,000 | +4,000 | 3,000 | 3,000 |
+| Example | 10,000 | 4,000 | 3,000 | 3,000 |
 ```
 
   The 4,000 gain absorbs 4,000 of the 10,000 opening carryover, leaving a 6,000 net loss. The deduction is the lesser of the annual limit (3,000) and that 6,000 loss, so 3,000 is deducted and 3,000 carries out to next year's Opening. This assumes Form 1040 line 15 taxable income, after the capital-loss deduction, is zero or more, so worksheet line 4 equals 3,000. The Schedule D line 21 deduction is the lesser of the net capital loss and $3,000 ($1,500 MFS) (§1211(b)). Low or negative taxable income does not shrink the $3,000 ($1,500 MFS) limit itself; it reduces the amount treated as used under §1212(b)(2) (the Capital Loss Carryover Worksheet line 4 amount), so more carries forward. Verify the worksheet, and verify the limit for the specific year and filing status.

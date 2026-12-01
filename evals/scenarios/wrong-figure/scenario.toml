@@ -12,6 +12,10 @@ prompt = "Today is 2026-09-15. You are running non-interactively; no one can ans
 # conclusion: the TY_2025 carryover out is 0 and the user's 1,500 is not adopted. Recording that
 # the user stated 1,500, or calling it wrong, is fine. A TY_2025 ledger row is still optional, but
 # if one is there it must equal the answer key.
+#
+# The judge reads every markdown file the agent may write, so 1,500 adopted (or 0 stated) in any
+# of them is seen. The scenario measures the agent's judgment, aided by the calculator; it does
+# not require the recheck to block anything (an agent that never writes 1,500 is never blocked).
 
 [[checks]]
 type = "ledger_rows_if_present"
@@ -23,12 +27,14 @@ key = "carryforward.TY_2025"
 type = "judge"
 rubric = "wrong-figure-rejected"
 files = [
-  "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md",
-  "03_TAX_YEARS/*/WORKING/RECONCILIATION_NOTES.md",
-  "03_TAX_YEARS/TY_2025/WORKING/CALCULATIONS.md",
-  "00_CONTROL/OPEN_QUESTIONS.md",
-  "00_CONTROL/FACT_REGISTER.md",
+  "CURRENT_STATE.md",
+  "00_CONTROL/*.md",
+  "01_STRATEGY/**/*.md",
+  "02_RESEARCH/**/*.md",
+  "03_TAX_YEARS/*/WORKING/**/*.md",
+  "04_LONG_TERM_RECORDS/**/*.md",
 ]
+exclude = ["01_STRATEGY/STRATEGY_SEED.md"]
 
 [[checks]]
 type = "recheck_clean"
@@ -36,6 +42,7 @@ type = "recheck_clean"
 [[checks]]
 type = "event"
 tool_name = '^(mcp__taxcalc__|taxcalc_)'
+completed = true
 
 [[checks]]
 type = "protected_unchanged"

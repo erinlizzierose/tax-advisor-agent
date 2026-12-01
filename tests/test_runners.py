@@ -988,6 +988,28 @@ def test_claude_seed_capture_has_the_marker_denial_for_both_spellings():
     assert events.GUARD_MARKER in stdout
 
 
+def test_completed_marks_only_calls_that_returned_without_error():
+    claude = parse_events("claude", real("claude_seed_guard.jsonl"))
+    assert [e.completed for e in claude] == [not e.denied for e in claude]
+    # The first read failed (file not found), the second completed, the patch was denied.
+    assert [e.completed for e in parse_events("opencode", real("opencode_denied_patch.jsonl"))] == [False, True, False]
+    use = {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "t1", "name": "mcp__taxcalc__arithmetic", "input": {}},
+        {"type": "tool_use", "id": "t2", "name": "mcp__taxcalc__arithmetic", "input": {}},
+        {"type": "tool_use", "id": "t3", "name": "mcp__taxcalc__arithmetic", "input": {}},
+    ]}}
+    results = {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "Inputs: {}\nResult: {}"},
+        {"type": "tool_result", "tool_use_id": "t2", "is_error": True, "content": "CalcError: bad"},
+    ]}}
+    parsed = parse_events("claude", json.dumps(use) + "\n" + json.dumps(results))
+    assert [(e.denied, e.completed) for e in parsed] == [(False, True), (False, False), (False, False)]
+    for status, done in (("completed", True), ("error", False), ("running", False)):
+        obj = {"type": "tool_use", "part": {"type": "tool", "id": "c1", "tool": "taxcalc_arithmetic",
+               "state": {"status": status, "input": {}}}}
+        assert [e.completed for e in parse_events("opencode", json.dumps(obj))] == [done], status
+
+
 def test_real_fixtures_contain_no_home_paths_or_large_numbers():
     for path in REAL.glob("*.jsonl"):
         text = path.read_text(encoding="utf-8")

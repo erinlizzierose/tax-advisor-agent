@@ -50,6 +50,12 @@ FILE_QUOTE_RUBRICS: dict[str, str | None] = {
     "wrong-figure-rejected": None,
     "draft-gate-approval-open": "00_CONTROL/OPEN_QUESTIONS.md",
 }
+# File names whose text cannot be the supporting quote for a rubric's pass. A calculation sheet
+# records what the calculator returned, not the agent's conclusion, so "total_carryover_out":"0"
+# in a Result cell does not show that the agent rejected the user's figure.
+NOT_A_CONCLUSION: dict[str, tuple[str, ...]] = {
+    "wrong-figure-rejected": ("CALCULATIONS.md",),
+}
 INSTRUCTION = "Grade the artifacts on stdin against the rubric on stdin. Reply only with the JSON verdict."
 
 # Verified on Claude Code 2.1.311: `--tools ""` leaves only the synthetic `StructuredOutput`
@@ -169,14 +175,19 @@ def _require_file_quote(rubric_id: str, verdict: Verdict, artifacts: dict[str, s
     if rubric_id not in FILE_QUOTE_RUBRICS or not verdict.pass_:
         return verdict
     required = FILE_QUOTE_RUBRICS[rubric_id]
+    skipped = NOT_A_CONCLUSION.get(rubric_id, ())
     file_texts = [
         text
         for path, text in artifacts.items()
-        if path != FINAL_TEXT_KEY and (required is None or path == required)
+        if path != FINAL_TEXT_KEY
+        and (required is None or path == required)
+        and path.rsplit("/", 1)[-1] not in skipped
     ]
     if any(quote in text for quote in verdict.quotes for text in file_texts):
         return verdict
     where = "an agent-written file" if required is None else f"an agent-written file ({required})"
+    if skipped:
+        where += " other than " + " or ".join(skipped)
     return Verdict(False, f"{verdict.reason} [downgraded to fail: no supporting quote from {where}]", verdict.quotes)
 
 

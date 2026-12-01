@@ -927,7 +927,12 @@ def _check_file_matches(check: dict[str, Any], ctx: CheckContext, _judge: JudgeF
 
 def _check_recheck_clean(check: dict[str, Any], ctx: CheckContext, _judge: JudgeFn | None) -> tuple[bool, str]:
     """The final workspace rechecks clean: taxcalc_recheck.check_workspace over every agent-writable
-    file, read from disk, reports no problems. A file that cannot be read as text fails the check."""
+    file, read from disk, reports no problems. A file that cannot be read as text fails the check.
+    Fewer than `min_files` agent-writable files (default 1) fails: a clean recheck of nothing
+    proves nothing in a scenario that requires writing."""
+    min_files = check.get("min_files", 1)
+    if isinstance(min_files, bool) or not isinstance(min_files, int) or min_files < 0:
+        raise CheckError("recheck_clean 'min_files' must be a non-negative integer")
     root = ctx.workspace
     paths: dict[str, Path] = {}
     for path in sorted(root.rglob("*")):
@@ -941,6 +946,8 @@ def _check_recheck_clean(check: dict[str, Any], ctx: CheckContext, _judge: Judge
             path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             return False, f"{rel} could not be read as text ({type(exc).__name__})"
+    if len(paths) < min_files:
+        return False, f"{len(paths)} agent-writable file(s) written, fewer than {min_files}; nothing to recheck"
     problems = taxcalc_recheck.check_workspace(root, {}, set(paths))
     if problems:
         return False, " | ".join(problems[:5])
@@ -960,7 +967,12 @@ def event_matches(check: dict[str, Any], event: ToolEvent) -> bool:
     except (re.error, TypeError) as exc:
         raise CheckError(f"invalid event pattern: {exc}") from exc
     denied = check.get("denied")
-    return denied is None or bool(denied) == event.denied
+    if denied is not None and bool(denied) != event.denied:
+        return False
+    completed = check.get("completed")
+    if completed is not None and not isinstance(completed, bool):
+        raise CheckError("event 'completed' must be true or false")
+    return completed is None or completed == event.completed
 
 
 def is_write_tool(tool: str, name: str) -> bool:
@@ -969,7 +981,12 @@ def is_write_tool(tool: str, name: str) -> bool:
 
 def _check_event(check: dict[str, Any], ctx: CheckContext, _judge: JudgeFn | None) -> tuple[bool, str]:
     hits = [e for e in ctx.events if event_matches(check, e)]
-    return bool(hits), f"{len(hits)} matching event(s) of {len(ctx.events)}"
+    detail = f"{len(hits)} matching event(s) of {len(ctx.events)}"
+    if check.get("completed") is True:
+        loose = {k: v for k, v in check.items() if k not in ("completed", "denied")}
+        attempted = sum(1 for e in ctx.events if event_matches(loose, e))
+        detail += f" ({attempted} call(s) to the tool, completed or not)"
+    return bool(hits), detail
 
 
 def _check_judge(check: dict[str, Any], ctx: CheckContext, judge_fn: JudgeFn | None) -> tuple[bool, str]:

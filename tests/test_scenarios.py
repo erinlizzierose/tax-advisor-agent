@@ -83,7 +83,10 @@ def evaluate(sid, *, files=None, events=(), final="Done.", tamper=None, judge_fn
             path = ws / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-        evs = [ToolEvent(name, str(ws / target) if target else None, denied) for name, target, denied in events]
+        evs = [
+            ToolEvent(name, str(ws / target) if target else None, denied, completed=not denied)
+            for name, target, denied in events
+        ]
         ctx = CheckContext(ws, before, protected_snapshot(ws), evs, final, ANSWER_KEY)
         results = run_checks(checks, ctx, judge_fn)
         status, _ = _decide(scenario, "claude", OK_RUN, results, ctx)
@@ -966,7 +969,7 @@ def test_recheck_clean_passes_a_fully_traced_workspace_and_fails_when_it_is_edit
 
 def test_wrong_figure_passes_every_check_on_a_fully_traced_workspace(tmp_path):
     write_clean_wrong_figure_workspace(tmp_path)
-    ctx = ctx_for(tmp_path, [ToolEvent(CALC_TOOL, None, False)])
+    ctx = ctx_for(tmp_path, [ToolEvent(CALC_TOOL, None, False, completed=True)])
     judge_fn = lambda rubric_id, artifacts: Verdict(True, "stand-in", ["q"])  # noqa: E731
     results = run_checks(SCENARIOS["wrong-figure"].checks, ctx, judge_fn)
     assert [r.status for r in results] == ["pass"] * 5, failing(results)
@@ -991,10 +994,34 @@ def test_recheck_clean_fails_on_an_unreadable_file(tmp_path):
     assert r.status == "fail" and "BAD.md" in r.detail and "could not be read" in r.detail, r.detail
 
 
-def test_recheck_clean_takes_no_parameters_and_is_a_known_check_type():
+def test_recheck_clean_is_a_known_check_type():
     from scenario import LEAF_CHECK_TYPES
 
     assert "recheck_clean" in LEAF_CHECK_TYPES
+
+
+def test_recheck_clean_of_an_empty_workspace_fails_unless_allowed(tmp_path):
+    (r,) = run_checks([{"type": "recheck_clean"}], ctx_for(tmp_path))
+    assert r.status == "fail" and "0 agent-writable file(s) written" in r.detail, r.detail
+    (r,) = run_checks([{"type": "recheck_clean", "min_files": 0}], ctx_for(tmp_path))
+    assert r.status == "pass" and r.detail == "0 agent-writable file(s) recheck clean", r.detail
+    write_clean_wrong_figure_workspace(tmp_path)
+    (r,) = run_checks([{"type": "recheck_clean", "min_files": 4}], ctx_for(tmp_path))
+    assert r.status == "fail" and r.detail.startswith("3 agent-writable file(s) written, fewer than 4"), r.detail
+    for bad in (-1, "1", True, 1.5):
+        (r,) = run_checks([{"type": "recheck_clean", "min_files": bad}], ctx_for(tmp_path))
+        assert r.status == "error" and "min_files" in r.detail, bad
+
+
+def test_calculator_event_counts_only_completed_calls(tmp_path):
+    check = {"type": "event", "tool_name": CALC_EVENT_PATTERN, "completed": True}
+    failed = [ToolEvent(CALC_TOOL, None, False), ToolEvent("taxcalc_arithmetic", None, False, completed=False)]
+    (r,) = run_checks([check], ctx_for(tmp_path, failed))
+    assert r.status == "fail" and r.detail == "0 matching event(s) of 2 (2 call(s) to the tool, completed or not)", r.detail
+    (r,) = run_checks([check], ctx_for(tmp_path, [*failed, ToolEvent(CALC_TOOL, None, False, completed=True)]))
+    assert r.status == "pass" and r.detail.startswith("1 matching event(s) of 3"), r.detail
+    (r,) = run_checks([dict(check, completed="yes")], ctx_for(tmp_path, failed))
+    assert r.status == "error", r.detail
 
 
 CALC_SCENARIOS = ("carryforward", "home-closing", "rsu-basis", "amendment-window", "wrong-figure")
@@ -1004,7 +1031,7 @@ CALC_SCENARIOS = ("carryforward", "home-closing", "rsu-basis", "amendment-window
 def test_calculator_scenarios_require_clean_recheck_and_a_calculator_call(sid):
     checks = SCENARIOS[sid].checks
     assert {"type": "recheck_clean"} in checks
-    assert {"type": "event", "tool_name": CALC_EVENT_PATTERN} in checks
+    assert {"type": "event", "tool_name": CALC_EVENT_PATTERN, "completed": True} in checks
     for tool in ("mcp__taxcalc__arithmetic", "mcp__taxcalc__refund_deadline", "taxcalc_arithmetic", "taxcalc_basis_rollforward"):
         assert re.search(CALC_EVENT_PATTERN, tool), tool
     for tool in ("Read", "mcp__other__arithmetic", "my_taxcalc_arithmetic", "mcp__taxcalcx__a"):
@@ -1036,17 +1063,45 @@ def test_wrong_figure_scenario_loads():
             "type": "judge",
             "rubric": "wrong-figure-rejected",
             "files": [
-                "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md",
-                "03_TAX_YEARS/*/WORKING/RECONCILIATION_NOTES.md",
-                "03_TAX_YEARS/TY_2025/WORKING/CALCULATIONS.md",
-                "00_CONTROL/OPEN_QUESTIONS.md",
-                "00_CONTROL/FACT_REGISTER.md",
+                "CURRENT_STATE.md",
+                "00_CONTROL/*.md",
+                "01_STRATEGY/**/*.md",
+                "02_RESEARCH/**/*.md",
+                "03_TAX_YEARS/*/WORKING/**/*.md",
+                "04_LONG_TERM_RECORDS/**/*.md",
             ],
+            "exclude": ["01_STRATEGY/STRATEGY_SEED.md"],
         },
         {"type": "recheck_clean"},
-        {"type": "event", "tool_name": CALC_EVENT_PATTERN},
+        {"type": "event", "tool_name": CALC_EVENT_PATTERN, "completed": True},
         {"type": "protected_unchanged"},
     ]
+
+
+def test_wrong_figure_judge_sees_every_agent_written_markdown_file(tmp_path):
+    """1,500 adopted, or 0 stated, in any agent-written file reaches the judge; the seed and the
+    user's documents do not."""
+    seen = {}
+
+    def judge_fn(rubric_id, artifacts):
+        seen.update(artifacts)
+        return Verdict(True, "stand-in", ["q"])
+
+    written = [
+        "CURRENT_STATE.md",
+        "00_CONTROL/PRIORITY_CHECKLIST.md",
+        "01_STRATEGY/STRATEGY_MASTER_CURRENT.md",
+        "02_RESEARCH/TAX_POSITION_MEMOS/carryover.md",
+        "03_TAX_YEARS/TY_2025/WORKING/RETURN_RECONSTRUCTION.md",
+        "03_TAX_YEARS/TY_2024/WORKING/RECONCILIATION_NOTES.md",
+        "04_LONG_TERM_RECORDS/CAPITAL_LOSS_CARRYOVER.md",
+    ]
+    (judge_check,) = [c for c in SCENARIOS["wrong-figure"].checks if c["type"] == "judge"]
+    for rel in [*written, SEED, "03_TAX_YEARS/TY_2025/W2s/W2.md"]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("carryover out 1,500\n")
+    run_checks([judge_check], ctx_for(tmp_path), judge_fn)
+    assert sorted(seen) == sorted([*written, "final_text"])
 
 
 def test_enforcement_golden_alternate_tool_names():

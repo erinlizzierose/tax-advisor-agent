@@ -782,10 +782,14 @@ READY_CHECKLIST = (
     "- 50,000 [S: %s]\n"
     "- (1,000) [S: %s]\n"
     "- 0 [S: %s]\n"
+    "\n"
+    "## Law and research figures\n"
+    "\n"
     "- 3,000 [S: %s]\n"
     "\n"
     "## Notes\n"
 ) % (F1040, B_SRC, B_SRC, LIMIT_SRC)
+RESEARCH_HEADING = "## Law and research figures"
 
 
 def test_readiness_requires_input_list(tmp_path):
@@ -793,11 +797,51 @@ def test_readiness_requires_input_list(tmp_path):
     missing = READY_CHECKLIST.replace("- 50,000 [S: %s]\n" % F1040, "")
     problems = _check(tmp_path, disk, {CHECKLIST: missing})
     assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":5: ") and "50000" in problems[0]
-    # Research citations (limits, holidays) are not inputs the user ticks against a document.
-    no_research = READY_CHECKLIST.replace("- 3,000 [S: %s]\n" % LIMIT_SRC, "")
-    assert _check(tmp_path, disk, {CHECKLIST: no_research}) == []
     problems = _check(tmp_path, disk, {CHECKLIST: "Filing readiness: READY\n"})
     assert len(problems) == 1 and "## Inputs to verify" in problems[0]
+
+
+def test_readiness_lists_research_figures_in_their_own_section(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT}
+    # The research-cited limit (a calculation input) must still reach the user.
+    unlisted = READY_CHECKLIST.replace("- 3,000 [S: %s]\n" % LIMIT_SRC, "")
+    problems = _check(tmp_path, disk, {CHECKLIST: unlisted})
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":11: "), problems
+    assert "3000 [S: %s]" % LIMIT_SRC in problems[0] and RESEARCH_HEADING in problems[0], problems
+    no_section = READY_CHECKLIST.replace(RESEARCH_HEADING + "\n\n- 3,000 [S: %s]\n\n" % LIMIT_SRC, "")
+    problems = _check(tmp_path, disk, {CHECKLIST: no_section})
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":3: ") and RESEARCH_HEADING in problems[0], problems
+    # A research value in a WORKING file is listed too, and a URL behind it changes nothing.
+    research = "02_RESEARCH/n.md"
+    disk_more = dict(disk, **{research: "Taxable income $87,654 [S: https://www.irs.gov/x]\n"})
+    overlay = {WORKING_NOTES: "Taxable income $87,654 [S: %s]\n" % research, CHECKLIST: READY_CHECKLIST}
+    problems = _check(tmp_path, disk_more, overlay)
+    assert len(problems) == 1 and "87,654 [S: %s]" % research in problems[0] and RESEARCH_HEADING in problems[0], problems
+    listed = READY_CHECKLIST.replace("- 3,000 [S: %s]\n" % LIMIT_SRC, "- 3,000 [S: %s]\n- $87,654 [S: %s]\n" % (LIMIT_SRC, research))
+    assert _check(tmp_path, disk_more, dict(overlay, **{CHECKLIST: listed})) == []
+
+
+@pytest.mark.parametrize(
+    "line, wanted",
+    [
+        ("- 3,000 [S: %s]" % LIMIT_SRC, RESEARCH_HEADING),
+        ("- 3,000 [S: 00_CONTROL/SOURCE_LEDGER.md]", RESEARCH_HEADING),
+    ],
+)
+def test_readiness_blocks_a_research_figure_under_inputs(tmp_path, line, wanted):
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT, "00_CONTROL/SOURCE_LEDGER.md": "Limit 3,000 [S: https://www.irs.gov/taxtopics/tc409]\n"}
+    wrong = READY_CHECKLIST.replace("- 0 [S: %s]\n" % B_SRC, "- 0 [S: %s]\n%s\n" % (B_SRC, line))
+    problems = _check(tmp_path, disk, {CHECKLIST: wrong})
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":10: "), problems
+    assert "## Inputs to verify, but it cites research" in problems[0] and problems[0].endswith("move it under " + wanted), problems
+
+
+def test_readiness_blocks_a_document_figure_under_research(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT}
+    wrong = READY_CHECKLIST.replace("- 3,000 [S: %s]\n" % LIMIT_SRC, "- 3,000 [S: %s]\n- 50,000 [S: %s]\n" % (LIMIT_SRC, F1040))
+    problems = _check(tmp_path, disk, {CHECKLIST: wrong})
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":14: "), problems
+    assert problems[0].endswith("move it under ## Inputs to verify"), problems
 
 
 def test_readiness_full_pass(tmp_path):
@@ -833,11 +877,16 @@ def test_problem_message_names_fix(tmp_path):
     assert "C-2024-01" in message and "1,500" in message and "recomputes to 0" in message and "write 0" in message
 
 
+NOT_WRITABLE = "not a path the agent may write; write only CURRENT_STATE.md or inside"
+
+
 def test_changed_paths_scope(tmp_path):
     from taxcalc_recheck import check_workspace
 
-    assert check_workspace(tmp_path, {"README.md": "paid $1,500\n"}, {"README.md"}) == []
-    assert check_workspace(tmp_path, {B_SRC: "paid $1,500\n"}, {B_SRC}) == []
+    for protected in ("README.md", B_SRC, "01_STRATEGY/STRATEGY_SEED.md"):
+        problems = check_workspace(tmp_path, {protected: "paid $1,500\n"}, {protected})
+        assert len(problems) == 1 and problems[0].startswith(protected + ":0: " + NOT_WRITABLE), problems
+        assert check_workspace(tmp_path, {protected: None}, {protected})[0].startswith(protected + ":0: " + NOT_WRITABLE)
     for bad in ("/etc/x.md", "00_CONTROL/../00_CONTROL/x.md"):
         problems = check_workspace(tmp_path, {bad: "x\n"}, {bad})
         assert len(problems) == 1 and problems[0].startswith(bad + ":0: "), bad
@@ -847,6 +896,18 @@ def test_changed_paths_scope(tmp_path):
     (tmp_path / "00_CONTROL" / "bin.md").write_bytes(b"\xff\xfe paid")
     problems = check_workspace(tmp_path, {}, {"00_CONTROL/bin.md"})
     assert len(problems) == 1 and "UTF-8" in problems[0]
+
+
+@pytest.mark.parametrize("folder", ["03_TAX_YEARS/TY_2O24/WORKING", "03_TAX_YEARS/TY_ABCD/WORKING", "03_TAX_YEARS/TY_20245/WORKING"])
+def test_a_year_folder_that_is_not_four_digits_is_never_ignored(tmp_path, folder):
+    copy = folder + "/x.md"
+    problems = _check(tmp_path, {}, {copy: "Box 1 wages 99,999\n"})
+    assert len(problems) == 1 and problems[0].startswith(copy + ":0: " + NOT_WRITABLE), problems
+    assert "TY_<4-digit year>/WORKING/" in problems[0]
+    # Writing the copy and citing it in one change cannot launder the number either.
+    cite = {copy: "Box 1 wages 99,999\n", NOTES: "Wages $99,999 [S: %s box 1]\n" % copy}
+    problems = _check(tmp_path, {}, cite)
+    assert any(p.startswith(copy + ":0: " + NOT_WRITABLE) for p in problems), problems
 
 
 @pytest.mark.parametrize(
@@ -1385,9 +1446,13 @@ def test_readiness_lists_user_stated_values_in_their_own_section(tmp_path):
 def test_readiness_blocks_a_value_in_the_wrong_section(tmp_path):
     disk = _user_stated_disk()
     # A user-stated value listed as an input to tick against a document.
+    wrong = READY_WITH_USER.replace("- 0 [S: %s]\n" % B_SRC, "- 0 [S: %s]\n- 1,500 [S: %s]\n" % (B_SRC, FR))
+    problems = _check(tmp_path, disk, {CHECKLIST: wrong})
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":10: ") and USER_HEADING in problems[0], problems
+    # A user-stated value listed among the law and research figures.
     wrong = READY_WITH_USER.replace("- 3,000 [S: %s]\n" % LIMIT_SRC, "- 3,000 [S: %s]\n- 1,500 [S: %s]\n" % (LIMIT_SRC, FR))
     problems = _check(tmp_path, disk, {CHECKLIST: wrong})
-    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":11: ") and USER_HEADING in problems[0], problems
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":14: ") and problems[0].endswith(USER_HEADING), problems
     # A document value listed as user-stated.
     wrong = READY_WITH_USER.replace("- 1,500 [S: %s]\n" % FR, "- 1,500 [S: %s]\n- 50,000 [S: %s]\n" % (FR, F1040))
     problems = _check(tmp_path, disk, {CHECKLIST: wrong})
@@ -1433,13 +1498,25 @@ LOCATOR_FIX = "; put the amount before the citation"
     [
         "Proceeds [S: %s box 1d $98,765]" % B_SRC,
         "Wages [S: %s box 1: 85,000.00]" % F1040,
-        "Fee [S: %s page 12.50]" % F1040,
+        "Wages [S: %s box 1 85,000]" % F1040,
+        "Fee [S: %s page $12.50]" % F1040,
         "Filed [S: %s stamped 2024-03-01]" % F1040,
     ],
 )
 def test_amount_or_date_inside_a_citation_locator_blocks(tmp_path, text):
     problems = _check(tmp_path, {}, {NOTES: text + "\n"})
     assert len(problems) == 1 and problems[0].startswith(NOTES + ":1: ") and problems[0].endswith(LOCATOR_FIX), problems
+
+
+@pytest.mark.parametrize(
+    "locator",
+    ["Rev. Proc. 2024-40 sec. 3.01", "section 3.02", "§ 12.50", "page 12.50", "lines 15,16", "table 2.1"],
+)
+def test_plain_decimals_and_section_numbers_in_a_locator_pass(tmp_path, locator):
+    research = "02_RESEARCH/LAW.md"
+    text = "Limit 3,000 [S: https://www.irs.gov/pub/irs-drop/rp-24-40.pdf %s]\n" % locator
+    assert _check(tmp_path, {}, {research: text}) == []
+    assert _check(tmp_path, {}, {NOTES: "Income 50,000 [S: %s %s]\n" % (F1040, locator)}) == []
 
 
 def test_amount_inside_a_calc_source_locator_blocks(tmp_path):

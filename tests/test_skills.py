@@ -1,4 +1,5 @@
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -369,100 +370,216 @@ def test_calc_skill_has_startup_race_rule():
     ) in text
 
 
-SAMPLE = ROOT / "examples" / "sample-household"
 CALC_HEADER_LINES = "| ID | Purpose | Function | Inputs | Result | Sources | Status |\n|---|---|---|---|---|---|---|\n"
 LEDGER_HEADER_LINES = LEDGER_HEADER + "\n|---|---|---|---|---|\n"
 
-
-def _prior_year_row() -> str:
-    """The reconciled TY_2024 row (C-2024-03) the example's carry-in tags point to."""
-    import json
-
-    import taxcalc_math
-
-    notes = "03_TAX_YEARS/TY_2024/WORKING/RECONCILIATION_NOTES.md"
-    filed = "03_TAX_YEARS/TY_2024/Filing/Form_1040_Summary.md"
-    inputs = {
-        "limit": "3,000",
-        "lt_carryover_in": "4,000",
-        "lt_net_before_carryover": "-1,000",
-        "st_carryover_in": "0",
-        "st_net_before_carryover": "0",
-        "taxable_income": "188,800",
-    }
-    result = taxcalc_math.capital_loss_carryover(**inputs)
-    assert result["total_carryover_out"] == "2000"
-    sources = {
-        "taxable_income": "[S: %s line 15]" % filed,
-        "st_net_before_carryover": "[S: %s]" % notes,
-        "lt_net_before_carryover": "[S: %s 8b]" % filed,
-        "st_carryover_in": "[S: %s]" % notes,
-        "lt_carryover_in": "[S: %s]" % notes,
-        "limit": "[S: 02_RESEARCH/LAW_REFRESH_CURRENT.md]",
-    }
-    compact = lambda data: json.dumps(data, separators=(",", ":"), sort_keys=True)  # noqa: E731
-    return "| C-2024-03 | 2024 capital loss carryover | capital_loss_carryover | %s | %s | %s | current |" % (
-        compact(inputs),
-        compact(result),
-        "; ".join("%s: %s" % item for item in sources.items()),
-    )
+# The source documents the skill's made-up household would have: files the agent cannot write.
+EXAMPLE_DOCUMENTS = {
+    "03_TAX_YEARS/TY_2019/Filing/Form_1040.md": (
+        "Line 15 taxable income: 61,200\n"
+        "Schedule D line 14, long-term capital loss carryover: (8,400)\n"
+        "Capital Loss Carryover Worksheet from the 2018 return, line 8: 0; line 13: 8,400\n"
+    ),
+    "03_TAX_YEARS/TY_2019/Investments/1099B_Harborview.md": (
+        "Total short-term gain or (loss): 0.00\nTotal long-term gain or (loss): (1,300.00)\n"
+    ),
+    "03_TAX_YEARS/TY_2020/Filing/Form_1040.md": (
+        "Line 11 adjusted gross income: 23,450\nLine 14 standard deduction: 24,800\nLine 15 taxable income: 0\n"
+    ),
+    "03_TAX_YEARS/TY_2020/Investments/1099B_Harborview.md": (
+        "Total short-term gain or (loss): 0.00\nTotal long-term gain or (loss): (600.00)\n"
+    ),
+}
+EXAMPLE_RESEARCH = (
+    "02_RESEARCH/LAW_REFRESH_CURRENT.md",
+    "Capital loss limit under §1211(b) for a joint return, 2019 and 2020: 3,000 "
+    "[S: https://www.law.cornell.edu/uscode/text/26/1211]\n",
+)
 
 
-@pytest.mark.xfail(strict=True, reason="wave C rewrites the example")
-def test_calc_skill_worked_example_rechecks_clean(tmp_path):
-    """The skill's example rows and ledger line pass the real recheck on the sample household."""
-    import shutil
+def _example_changes():
+    """The agent-written files of the worked example, built from the skill's own lines."""
+    from taxcalc_recheck import Change
 
-    import taxcalc_math
-    from taxcalc_recheck import Change, parse_calc_sheet, recheck
+    lines = skill_text(CALC_SKILL).splitlines()
+    sheets = {}
+    for year in ("2019", "2020"):
+        rows = [line for line in lines if line.startswith("| C-%s-" % year)]
+        assert rows, year
+        sheets["03_TAX_YEARS/TY_%s/WORKING/CALCULATIONS.md" % year] = CALC_HEADER_LINES + "\n".join(rows) + "\n"
+    ledger_rows = [line for line in lines if line.startswith("| 2019 |") or line.startswith("| 2020 |")]
+    assert len(ledger_rows) == 2
+    files = dict(sheets)
+    files[EXAMPLE_RESEARCH[0]] = EXAMPLE_RESEARCH[1]
+    files["04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md"] = "## Capital loss\n\n" + LEDGER_HEADER_LINES + "\n".join(ledger_rows) + "\n"
+    return [Change(path=path, kind="content", content=text) for path, text in files.items()], sheets
 
-    text = skill_text(CALC_SKILL)
-    rows = [line for line in text.splitlines() if line.startswith("| C-2025-")]
-    ledger_rows = [line for line in text.splitlines() if line.startswith("| 2025 |")]
-    assert len(rows) >= 2 and len(ledger_rows) == 1
-    assert "[C-2025-02:worksheet_line4]" in ledger_rows[0]
 
-    root = tmp_path / "ws"
-    shutil.copytree(SAMPLE, root)
-    stubs = {
-        "02_RESEARCH/LAW_REFRESH_CURRENT.md": "Capital loss limit, §1211(b), joint return: 3,000.\n",
-        "03_TAX_YEARS/TY_2025/WORKING/RETURN_RECONSTRUCTION.md": "Projected Form 1040 line 15: 150,000.\n",
-        "03_TAX_YEARS/TY_2024/WORKING/RECONCILIATION_NOTES.md": (
-            "Short-term activity: 0. Reconciled carryover in: 4,000 (reported 5,000).\n"
-        ),
-        "03_TAX_YEARS/TY_2024/WORKING/CALCULATIONS.md": CALC_HEADER_LINES + _prior_year_row() + "\n",
-    }
-    for rel, body in stubs.items():
+def _example_workspace(root):
+    for rel, body in EXAMPLE_DOCUMENTS.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(body, encoding="utf-8")
-    changes = [
-        Change(
-            path="03_TAX_YEARS/TY_2025/WORKING/CALCULATIONS.md",
-            kind="content",
-            content=CALC_HEADER_LINES + "\n".join(rows) + "\n",
-        ),
-        Change(
-            path="04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md",
-            kind="content",
-            content="## Capital loss\n\n" + LEDGER_HEADER_LINES + ledger_rows[0] + "\n",
-        ),
-    ]
-    assert recheck(root, changes) == []
+    return root
 
-    parsed = parse_calc_sheet(CALC_HEADER_LINES + "\n".join(rows) + "\n")
-    for row in parsed:
-        computed = taxcalc_math.FUNCTIONS[row.function](**row.inputs)
-        assert computed == row.result, row.id
+
+def test_calc_skill_worked_example_rechecks_clean(tmp_path):
+    """Every agent-written file of the skill's example, written as one change, passes the real recheck
+    on a workspace holding only the made-up household's documents; every row recomputes."""
+    import taxcalc_math
+    from taxcalc_recheck import check_workspace, parse_calc_sheet, recheck
+
+    root = _example_workspace(tmp_path / "ws")
+    changes, sheets = _example_changes()
+    assert recheck(root, changes) == []
+    for change in changes:
+        (root / change.path).parent.mkdir(parents=True, exist_ok=True)
+        (root / change.path).write_text(change.content, encoding="utf-8")
+    assert check_workspace(root, {}, {change.path for change in changes}) == []
+
+    rows = [row for text in sheets.values() for row in parse_calc_sheet(text)]
+    for row in rows:
+        assert taxcalc_math.FUNCTIONS[row.function](**row.inputs) == row.result, row.id
         if row.function == "arithmetic":
             wanted = {"operands[%d]" % i for i in range(len(row.inputs["operands"]))}
         else:
             wanted = set(taxcalc_math.INPUT_SOURCE_KEYS[row.function])
         assert set(row.sources) == wanted, row.id
         assert all(trace.kind != "user" for trace in row.sources.values()), row.id
-    carryover = next(row for row in parsed if row.function == "capital_loss_carryover")
-    assert carryover.result["total_carryover_out"] == "0"
-    assert carryover.result["deduction_used"] == "1500.00"
-    assert carryover.result["worksheet_line4"] == "1500.00"
+    by_id = {row.id: row for row in rows}
+    # Worksheet line 1 comes from the arithmetic row, not from the 0 the filed line 15 shows.
+    assert by_id["C-2020-02"].sources["taxable_income"].ref == "C-2020-01"
+    assert by_id["C-2020-02"].result["worksheet_line4"] == "1650"
+    copied = dict(by_id["C-2020-02"].inputs, taxable_income="0")
+    assert taxcalc_math.capital_loss_carryover(**copied)["total_carryover_out"] != by_id["C-2020-02"].result["total_carryover_out"]
+
+
+def test_calc_skill_worked_example_blocks_a_wrong_ledger_figure(tmp_path):
+    """The same example with the 2020 Closing edited is blocked with the skill's sample message."""
+    from taxcalc_recheck import recheck
+
+    root = _example_workspace(tmp_path / "ws")
+    changes, _ = _example_changes()
+    ledger = next(change for change in changes if change.path.endswith("CARRYFORWARD_LEDGER.md"))
+    ledger.content = ledger.content.replace("5,650 [C-2020-02:total_carryover_out]", "7,300 [C-2020-02:total_carryover_out]")
+    problems = recheck(root, changes)
+    assert problems == ["04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md:6: 7,300 tagged C-2020-02:total_carryover_out, which is 5650; write 5650"]
+    assert "`- %s`" % problems[0] in skill_text(CALC_SKILL)
+
+
+SAMPLE = ROOT / "examples" / "sample-household"
+ANSWER_KEY = ROOT / "evals" / "answer_key.toml"
+SAMPLE_WORDS = ("Avery", "Jordan", "Brightfield", "Northwind", "Pinecrest", "Laramie", "sample household", "sample-household")
+_AMOUNT = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\d)")
+# Answer-key figures that together, on one line, give an eval's answer away. A single generic
+# figure such as the 3,000 limit is fine on its own.
+ANSWER_COMBOS = (
+    ({2000, 3000}, None),  # carryforward: TY_2024 closes at 2,000, not the reported 3,000
+    ({1500, 2000}, None),  # wrong-figure / carryforward: TY_2025 opens at 2,000, deducts 1,500
+    ({1500, 500}, None),  # TY_2025: a 500 gain, 1,500 deducted
+    ({4000, 5000}, None),  # the planted TY_2024 opening error
+    ({9000, 4000}, None),
+    ({9000, 3000}, None),
+    ({15000}, re.compile(r"basis|RSU|W-2|box 14", re.I)),  # rsu-basis
+    ({16000, 15000}, None),
+    ({1500, 200}, None),  # home-closing: title insurance and recording fee
+    ({1700}, None),
+    ({401700}, None),
+    ({1800}, re.compile(r"insurance", re.I)),
+)
+
+
+def _amounts_on(line: str) -> set:
+    return {int(m.group(1).replace(",", "")) for m in _AMOUNT.finditer(line)}
+
+
+def _agent_files():
+    return [p for p in (ROOT / "agent").rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"]
+
+
+def test_agent_files_hold_no_sample_household_facts_or_eval_answers():
+    """Nothing under agent/ may carry the sample household's names, file names, dates or answers:
+    an agent that copies its instructions must not pass an eval it did not earn."""
+    import tomllib
+
+    key = tomllib.loads(ANSWER_KEY.read_text(encoding="utf-8"))
+    window = key["amendment"]["TY_2022"]
+    dates = {v for v in window.values() if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v)}
+    dates |= set(re.findall(r"\d{4}-\d{2}-\d{2}", window["note"])) | {window["refund_claim_deadline_long"], "April 18, 2023"}
+    file_names = {p.name for p in SAMPLE.rglob("*.md")} - {"STRATEGY_SEED.md"}
+    assert {"W2_Avery.md", "1099B_Brightfield.md", "Form_4868_Confirmation.md"} <= file_names
+    assert {"2023-04-15", "2023-04-18", "2026-10-13", "October 13, 2026"} <= dates
+    found = []
+    for path in _agent_files():
+        rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for needle in (*SAMPLE_WORDS, *file_names, *dates):
+            if needle.lower() in text.lower():
+                found.append("%s: %s" % (rel, needle))
+        for number, line in enumerate(text.splitlines(), 1):
+            amounts = _amounts_on(line)
+            for combo, context in ANSWER_COMBOS:
+                if combo <= amounts and (context is None or context.search(line)):
+                    found.append("%s:%d: %s" % (rel, number, sorted(combo)))
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "The 2,000 carried in is the reconciled result, not the 3,000 the filed return shows.",
+        "| 2025 | 2,000 | 500.00 | 1,500 | 0 |",
+        "their basis is the 15,000.00 of RSU income",
+        "For tax year 2022 that is 2023-04-15",
+        "the Form 4868 shows 'Original due date 2023-04-18'",
+        "see W2_Avery.md box 14",
+    ],
+)
+def test_contamination_scan_catches_the_old_example(tmp_path, line, monkeypatch):
+    stray = tmp_path / "agent" / "skills" / "x" / "SKILL.md"
+    stray.parent.mkdir(parents=True)
+    stray.write_text(line + "\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "_agent_files", lambda: [stray])
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    (tmp_path / "evals").mkdir()
+    (tmp_path / "evals" / "answer_key.toml").write_text(ANSWER_KEY.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "ANSWER_KEY", tmp_path / "evals" / "answer_key.toml")
+    with pytest.raises(AssertionError):
+        test_agent_files_hold_no_sample_household_facts_or_eval_answers()
+
+
+def test_generic_limits_are_not_flagged():
+    assert not any(combo <= _amounts_on("The $3,000 ($1,500 MFS) limit, §1211(b).") for combo, _ in ANSWER_COMBOS)
+    assert _amounts_on("1,500.25 and (600.00), 2,000") == {1500, 600, 2000}
+
+
+def test_calc_skill_teaches_the_recheck_rules():
+    from taxcalc_recheck import INPUTS_HEADING, RESEARCH_HEADING, USER_HEADING
+
+    flat = " ".join(skill_text(CALC_SKILL).split())
+    filing = " ".join(skill_text("tax-filing-workflow").split())
+    for heading in (INPUTS_HEADING, USER_HEADING, RESEARCH_HEADING):
+        assert "`%s`" % heading in flat and "`%s`" % heading in filing, heading
+    for phrase in (
+        "April 15 of the year after the tax year",
+        "fiscal-year returns are not supported",
+        "`extended_due_date`",
+        "or `\"\"` when there was none",
+        "in date order, additions first on the same date",
+        "Never put an amount or a date inside the brackets",
+        "A citation to any other file you wrote is blocked",
+        "So is a citation to the file it sits in",
+        "in any form (bold, a list item or a table cell)",
+        "Closing amount is tagged `…:total_carryover_out` and a Deduction used amount `…:worksheet_line4`",
+        "One date per deadline line",
+        "Basis in `04_LONG_TERM_RECORDS/` and `WORKING/` files",
+        "with a four-digit year. A write anywhere else is blocked",
+        "don't copy a 0 from line 15",
+        "The recheck only blocks numbers that contradict your own calculation rows or the files you cite",
+    ):
+        assert phrase in flat, phrase
+    assert "The exact line" not in flat and "Filing readiness: READY" in filing
+    # Ticking comes before approval, and READY only after it.
+    assert filing.index("Have the user tick the lists") < filing.index("Only after the user approves, write this line")
 
 
 def test_calc_template_header_exact():

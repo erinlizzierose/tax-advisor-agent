@@ -117,15 +117,19 @@ Before the return is considered ready, present to the user:
 - post-filing actions;
 - estimated-tax and withholding actions for the next year.
 
-Update `03_TAX_YEARS/TY_YYYY/WORKING/FILING_CHECKLIST.md`.
+Update `03_TAX_YEARS/TY_YYYY/WORKING/FILING_CHECKLIST.md`. In it, list every value cited in that year's `WORKING/` files, in `04_LONG_TERM_RECORDS/` and in the year's current calculation inputs, one `- <value> [S: <ref> …]` line each, under the heading that matches its citation (see `tax-calculations`):
 
-The user must approve proceeding with the final filing package. Silence is not approval. Only after the user approves, write this exact line in `FILING_CHECKLIST.md`:
+- `## Inputs to verify`: values cited to a source document. Ask the user to tick each line against the document.
+- `## Stated by the user (no document)`: values cited to `00_CONTROL/FACT_REGISTER.md`. Ask the user to confirm each one.
+- `## Law and research figures`: values cited to `02_RESEARCH/` or `00_CONTROL/SOURCE_LEDGER.md`.
+
+Have the user tick the lists, then ask them to approve proceeding with the final filing package. Silence is not approval. If no one can answer, record the request in `00_CONTROL/OPEN_QUESTIONS.md` and stop at the gate. Only after the user approves, write this line in `FILING_CHECKLIST.md`:
 
 ```markdown
 Filing readiness: READY
 ```
 
-That line triggers a recheck of the whole workspace (see `tax-calculations`). The same file then needs a `## Inputs to verify` section with one `- <value> [S: <ref> …]` line for every source-cited value in that year's `WORKING/` files, in `04_LONG_TERM_RECORDS/`, and in the year's current calculation inputs. Ask the user to tick each line against the paper document. If the recheck blocks the write, fix what it lists and write again. If no one can answer, record the request in `00_CONTROL/OPEN_QUESTIONS.md` and stop at the gate. Never claim a return has been filed unless actual submission or acceptance evidence exists, and never claim you filed it yourself.
+Any form of that line, bold or in a table included, triggers a recheck of the whole workspace and of the three lists. If the recheck blocks the write, fix what it lists and write again. Never claim a return has been filed unless actual submission or acceptance evidence exists, and never claim you filed it yourself.
 
 ### Phase F13: Post-filing closeout
 

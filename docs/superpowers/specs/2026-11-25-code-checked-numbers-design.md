@@ -19,6 +19,8 @@ Handing computation to deterministic code is the standard published remedy for L
 3. A recheck runs before every write, in both Claude Code and OpenCode. It blocks any write whose numbers are wrong, untraceable or unreadable, and tells the agent the recomputed value and what to fix. A second check runs on the file as actually written.
 4. Before the agent may mark a return ready to file, the whole workspace passes the recheck. The agent also lists every source-cited input, so the user can tick each one against the paper.
 
+Revised 2026-12-01, after the final review: the recheck blocks only numbers that contradict the agent's own calculation rows or the files it cites. Catching a wrong figure the user supplies is the agent's judgment, aided by the calculator, and the eval measures that judgment. The readiness list has three sections: document-cited inputs, values the user stated with no document, and law and research figures.
+
 ## Non-goals
 
 - Checking inputs against the documents. A misread W-2 box or the wrong year's limit computes "correctly" and is still wrong. Goal 4's input list is the guard against that.
@@ -173,7 +175,7 @@ Throwaway tests used the real `tax-advisor` agent, set up the way the eval harne
   - a plugin that isn't loaded.
 - **Hook replays.** Both hooks are replayed against recorded tool inputs: Claude's Write and Edit, and OpenCode's `patch` diffs from the spike.
 - **Live evals.**
-  - One new scenario, in which the user supplies a wrong figure and the recheck must block it.
+  - One new scenario, in which the user supplies a wrong figure and the agent must reject it with the calculated figure. It measures the agent's judgment; it does not require a recheck block (revised 2026-12-01).
   - Full reruns for Opus 5.5 in Claude Code and GPT 6.1 Sol in OpenCode, about 3 hours each.
   - `SUMMARY.md` and the README are updated from those runs.
 
