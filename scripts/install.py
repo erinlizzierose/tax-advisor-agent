@@ -1,15 +1,25 @@
 """Install the tax-advisor agent into a tax workspace.
 
 Usage: uv run scripts/install.py TARGET [--tools opencode,claude] [--force]
+
+Installs the agent definitions and skills, the calculator and recheck tools in
+.tax-advisor/ (for either tool), and the wiring for each selected tool:
+.claude/hooks/ recheck and MCP-gate hooks plus .mcp.json for Claude Code, and
+opencode.json plus .opencode/plugins/recheck.ts for OpenCode. An existing
+opencode.json or .mcp.json is refused without --force, like every other output.
 """
 
 import argparse
+import json
 import shutil
 import sys
 from pathlib import Path
 
 AGENT_DIR = Path(__file__).resolve().parent.parent / "agent"
 VALID_TOOLS = {"opencode", "claude"}
+TOOLS_DIR = ".tax-advisor"
+TOOL_FILES = ("taxcalc_math.py", "taxcalc_server.py", "taxcalc_recheck.py")
+SERVER_PLACEHOLDER = "{SERVER}"
 UNSAFE_TARGET_CHARS = ('*', '?', '"', "\\", "\n", "\r")
 
 
@@ -35,6 +45,23 @@ def _require_file(path: Path) -> Path:
 
 def _read_source(path: Path) -> str:
     return _require_file(path).read_text()
+
+
+def _render_mcp_json(template: str, server: Path) -> str:
+    """Fill the server path into the parsed template; never substitute into JSON text."""
+    data = json.loads(template)
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    arg_lists = [
+        srv["args"]
+        for srv in (servers.values() if isinstance(servers, dict) else [])
+        if isinstance(srv, dict) and isinstance(srv.get("args"), list)
+    ]
+    if sum(args.count(SERVER_PLACEHOLDER) for args in arg_lists) != 1:
+        raise ValueError(f"MCP template must contain exactly one {SERVER_PLACEHOLDER} arg")
+    for args in arg_lists:
+        if SERVER_PLACEHOLDER in args:
+            args[args.index(SERVER_PLACEHOLDER)] = str(server)
+    return json.dumps(data, indent=2) + "\n"
 
 
 def _check_destination(root: Path, dest: Path) -> None:
@@ -93,14 +120,29 @@ def install(
                 "OpenCode template contains a {ROOT} placeholder; OpenCode matches edit "
                 "resources as workspace-relative paths, so absolute rules never match"
             )
+        oc_config = _require_file(source / "opencode" / "opencode.json")
+        plugin = _require_file(source / "opencode" / "plugins" / "recheck.ts")
         files[root / ".opencode" / "agents" / "tax-advisor.md"] = _wrap(tmpl, core)
+        files[root / "opencode.json"] = oc_config
+        files[root / ".opencode" / "plugins" / "recheck.ts"] = plugin
     if "claude" in tools:
         fm = _read_source(source / "claude" / "frontmatter.yaml")
         settings = _require_file(source / "claude" / "settings.json")
         hook = _require_file(source / "claude" / "hooks" / "guard_paths.py")
+        recheck_hook = _require_file(source / "claude" / "hooks" / "recheck_hook.py")
+        gate = _require_file(source / "claude" / "hooks" / "mcp_gate.py")
+        mcp = _render_mcp_json(
+            _read_source(source / "claude" / "mcp.json"),
+            root / TOOLS_DIR / "taxcalc_server.py",
+        )
         files[root / ".claude" / "agents" / "tax-advisor.md"] = _wrap(fm, core)
         files[root / ".claude" / "settings.json"] = settings
         files[root / ".claude" / "hooks" / "guard_paths.py"] = hook
+        files[root / ".claude" / "hooks" / "recheck_hook.py"] = recheck_hook
+        files[root / ".claude" / "hooks" / "mcp_gate.py"] = gate
+        files[root / ".mcp.json"] = mcp
+    for name in TOOL_FILES:
+        files[root / TOOLS_DIR / name] = _require_file(source / "tools" / name)
     skill_targets = {root / ".claude" / "skills" / s.name: s for s in skills}
 
     for dest in [*files, *skill_targets]:

@@ -19,7 +19,7 @@ import re
 import pytest
 
 from test_agent_core import opencode_rules
-from test_guard_paths import ALLOWED, PROTECTED
+from test_guard_paths import ALLOWED, CALCULATOR_FILES, PROTECTED
 
 
 def _regex(pattern: str) -> re.Pattern:
@@ -131,6 +131,11 @@ def test_divergences_really_diverge_from_the_guard():
 
 @pytest.mark.parametrize("path", ["opencode.json", "opencode.jsonc", "AGENTS.md", "CLAUDE.md", ".mcp.json", ".opencode/agents/x.md", ".agents/x", ".git/x"])
 def test_root_configs_are_not_writable(path):
+    assert edit_effect(path) == "deny"
+
+
+@pytest.mark.parametrize("path", CALCULATOR_FILES)
+def test_opencode_protects_calculator_files(path):
     assert edit_effect(path) == "deny"
 
 

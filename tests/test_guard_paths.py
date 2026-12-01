@@ -113,6 +113,24 @@ def test_allowed(root, rel):
     assert is_protected(str(root / rel), str(root)) is False
 
 
+CALCULATOR_FILES = [
+    ".tax-advisor/taxcalc_recheck.py",
+    ".tax-advisor/taxcalc_math.py",
+    ".tax-advisor/taxcalc_server.py",
+    ".mcp.json",
+    "opencode.json",
+    ".opencode/plugins/recheck.ts",
+    ".claude/hooks/recheck_hook.py",
+    ".claude/hooks/mcp_gate.py",
+]
+
+
+@pytest.mark.parametrize("rel", CALCULATOR_FILES)
+def test_guard_protects_calculator_files(root, rel):
+    assert is_protected(rel, str(root)) is True
+    assert is_protected(str(root / rel), str(root)) is True
+
+
 def test_dot_segment_absolute(root):
     assert is_protected(f"{root}/./01_STRATEGY/STRATEGY_SEED.md", str(root)) is True
 

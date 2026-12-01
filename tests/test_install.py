@@ -21,6 +21,17 @@ def source(tmp_path: Path) -> Path:
     (src / "claude" / "frontmatter.yaml").write_text("name: tax-advisor\n")
     (src / "claude" / "settings.json").write_text('{"hooks": {}}\n')
     (src / "claude" / "hooks" / "guard_paths.py").write_text("print('guard')\n")
+    (src / "claude" / "hooks" / "recheck_hook.py").write_text("print('recheck hook')\n")
+    (src / "claude" / "hooks" / "mcp_gate.py").write_text("print('gate')\n")
+    (src / "claude" / "mcp.json").write_text(
+        '{"mcpServers": {"taxcalc": {"type": "stdio", "command": "python3", "args": ["{SERVER}"]}}}\n'
+    )
+    (src / "opencode" / "plugins").mkdir()
+    (src / "opencode" / "plugins" / "recheck.ts").write_text("export const x = 1\n")
+    (src / "opencode" / "opencode.json").write_text('{"plugin": []}\n')
+    (src / "tools").mkdir()
+    for name in ("taxcalc_math", "taxcalc_server", "taxcalc_recheck"):
+        (src / "tools" / f"{name}.py").write_text(f"# {name}\n")
     return src
 
 
@@ -108,6 +119,125 @@ def test_opencode_only_still_installs_skills(source, target):
 def test_claude_only_skips_opencode(source, target):
     install(target, {"claude"}, source=source)
     assert not (target / ".opencode").exists()
+
+
+TOOL_FILES = [
+    ".tax-advisor/taxcalc_math.py",
+    ".tax-advisor/taxcalc_server.py",
+    ".tax-advisor/taxcalc_recheck.py",
+]
+CLAUDE_WIRING = [".claude/hooks/recheck_hook.py", ".claude/hooks/mcp_gate.py", ".mcp.json"]
+OPENCODE_WIRING = ["opencode.json", ".opencode/plugins/recheck.ts"]
+
+
+def test_install_writes_calculator_files(source, target):
+    written = install(target, {"opencode", "claude"}, source=source)
+    for rel in [*TOOL_FILES, *CLAUDE_WIRING, *OPENCODE_WIRING]:
+        assert (target / rel).is_file(), rel
+        assert target.resolve() / rel in written, rel
+    assert (target / ".tax-advisor/taxcalc_math.py").read_text() == "# taxcalc_math\n"
+    assert (target / ".claude/hooks/mcp_gate.py").read_text() == "print('gate')\n"
+    assert (target / "opencode.json").read_text() == '{"plugin": []}\n'
+
+
+def test_install_renders_mcp_json_absolute(source, target):
+    import json
+
+    install(target, {"claude"}, source=source)
+    data = json.loads((target / ".mcp.json").read_text())
+    expected = str(target.resolve() / ".tax-advisor" / "taxcalc_server.py")
+    assert data["mcpServers"]["taxcalc"]["args"] == [expected]
+    assert data["mcpServers"]["taxcalc"]["command"] == "python3"
+    assert "{SERVER}" not in (target / ".mcp.json").read_text()
+
+
+def test_install_mcp_json_escapes_awkward_paths(source, tmp_path):
+    import json
+
+    t = tmp_path / "tax 'files' & more"
+    t.mkdir()
+    install(t, {"claude"}, source=source)
+    data = json.loads((t / ".mcp.json").read_text())
+    assert data["mcpServers"]["taxcalc"]["args"] == [str(t.resolve() / ".tax-advisor" / "taxcalc_server.py")]
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        '{"mcpServers": {"taxcalc": {"args": []}}}',
+        '{"mcpServers": {"taxcalc": {"args": ["{SERVER}", "{SERVER}"]}}}',
+        '{"mcpServers": {"taxcalc": {"args": ["a/{SERVER}"]}}}',
+    ],
+)
+def test_install_rejects_mcp_template_without_exactly_one_server_arg(source, target, template):
+    (source / "claude" / "mcp.json").write_text(template)
+    before = snapshot(target)
+    with pytest.raises(ValueError, match="SERVER"):
+        install(target, {"claude"}, source=source)
+    assert snapshot(target) == before
+
+
+@pytest.mark.parametrize("rel", ["opencode.json", ".mcp.json"])
+def test_install_refuses_existing_root_config_without_force(source, target, rel):
+    existing = target / rel
+    existing.write_text("mine")
+    before = snapshot(target)
+    with pytest.raises(FileExistsError, match=rel.replace(".", r"\.")):
+        install(target, {"opencode", "claude"}, source=source)
+    assert snapshot(target) == before
+    install(target, {"opencode", "claude"}, force=True, source=source)
+    assert existing.read_text() != "mine"
+
+
+def test_install_refuses_existing_opencode_json_without_force(source, target):
+    (target / "opencode.json").write_text("mine")
+    with pytest.raises(FileExistsError) as exc:
+        install(target, {"opencode"}, source=source)
+    assert "opencode.json" in str(exc.value)
+    assert (target / "opencode.json").read_text() == "mine"
+    assert not (target / ".opencode").exists()
+    assert not (target / ".tax-advisor").exists()
+
+
+def test_install_claude_only_still_ships_tools(source, target):
+    install(target, {"claude"}, source=source)
+    for rel in [*TOOL_FILES, *CLAUDE_WIRING]:
+        assert (target / rel).is_file(), rel
+    for rel in OPENCODE_WIRING:
+        assert not (target / rel).exists(), rel
+
+
+def test_install_opencode_only_ships_tools_and_plugin_not_claude_wiring(source, target):
+    install(target, {"opencode"}, source=source)
+    for rel in [*TOOL_FILES, *OPENCODE_WIRING]:
+        assert (target / rel).is_file(), rel
+    for rel in CLAUDE_WIRING:
+        assert not (target / rel).exists(), rel
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_symlinked_tax_advisor_dir_rejected(source, target, outside, force):
+    (target / ".tax-advisor").symlink_to(outside)
+    before = snapshot(outside)
+    with pytest.raises(ValueError, match=r"\.tax-advisor"):
+        install(target, {"claude"}, force=force, source=source)
+    assert snapshot(outside) == before
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "tools/taxcalc_math.py",
+        "tools/taxcalc_server.py",
+        "tools/taxcalc_recheck.py",
+    ],
+)
+def test_missing_tool_source_changes_nothing(source, target, missing):
+    (source / missing).unlink()
+    before = snapshot(target)
+    with pytest.raises(FileNotFoundError):
+        install(target, {"claude"}, source=source)
+    assert snapshot(target) == before
 
 
 def test_missing_skills_raises(source, target):

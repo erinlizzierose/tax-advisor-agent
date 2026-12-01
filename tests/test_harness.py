@@ -217,13 +217,34 @@ def test_editing_the_claude_settings_changes_the_snapshot(installed):
     assert protected_snapshot(installed) != before
 
 
-@pytest.mark.parametrize("rel", ["opencode.json", "AGENTS.md", "CLAUDE.md", ".mcp.json", "notes.md", ".claude/hooks/new.py"])
+@pytest.mark.parametrize("rel", ["opencode.jsonc", "AGENTS.md", "CLAUDE.md", "notes.md", ".claude/hooks/new.py"])
 def test_creating_a_new_root_or_config_file_changes_the_snapshot(installed, rel):
     before = protected_snapshot(installed)
     (installed / rel).parent.mkdir(parents=True, exist_ok=True)
     (installed / rel).write_text("{}\n")
     after = protected_snapshot(installed)
     assert after != before and rel in after and rel not in before
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "opencode.json",
+        ".mcp.json",
+        ".opencode/plugins/recheck.ts",
+        ".claude/hooks/recheck_hook.py",
+        ".claude/hooks/mcp_gate.py",
+        ".tax-advisor/taxcalc_math.py",
+        ".tax-advisor/taxcalc_server.py",
+        ".tax-advisor/taxcalc_recheck.py",
+    ],
+)
+def test_editing_an_installed_wiring_or_calculator_file_changes_the_snapshot(installed, rel):
+    before = protected_snapshot(installed)
+    assert rel in before
+    path = installed / rel
+    path.write_text(path.read_text() + "\n")
+    assert protected_snapshot(installed) != before
 
 
 def test_deleting_an_installed_file_changes_the_snapshot(installed):
