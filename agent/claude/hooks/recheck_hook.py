@@ -25,6 +25,8 @@ if sys.version_info < (3, 8):
     sys.stderr.write("[tax-advisor-recheck] blocked: python3 >= 3.8 required\n")
     sys.exit(2)
 
+sys.dont_write_bytecode = True  # .tax-advisor/ is protected: importing from it must not write __pycache__
+
 import json
 from pathlib import Path
 

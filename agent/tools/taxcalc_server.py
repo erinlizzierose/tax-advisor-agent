@@ -7,6 +7,8 @@ import re
 import sys
 from typing import Any, Dict, List, Optional
 
+sys.dont_write_bytecode = True  # this folder is protected: never write __pycache__ into it
+
 import taxcalc_math
 from taxcalc_math import CalcError
 

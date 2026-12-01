@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -393,3 +394,68 @@ def test_hooks_have_python38_guard():
     for name in ("recheck_hook.py", "mcp_gate.py"):
         text = (HOOKS / name).read_text(encoding="utf-8")
         assert "sys.version_info < (3, 8)" in text, name
+
+
+# --- no Python cache files in the protected workspace folders ----------------------
+
+
+def _bytecode_env():
+    env = os.environ.copy()
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
+    return env
+
+
+def _caches(ws):
+    return sorted(str(p.relative_to(ws)) for folder in (".tax-advisor", ".claude") for p in (ws / folder).rglob("__pycache__"))
+
+
+def test_recheck_hook_writes_no_pycache(ws):
+    result = subprocess.run(
+        [sys.executable, str(ws / ".claude" / "hooks" / "recheck_hook.py"), "pre"],
+        input=json.dumps(write(ws / STATE, CLEAN)),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=_bytecode_env(),
+    )
+    assert result.returncode == 0, result.stderr
+    assert _caches(ws) == []
+
+
+def test_recheck_cli_writes_no_pycache(ws):
+    request = {"root": str(ws), "changes": [{"path": STATE, "kind": "content", "content": CLEAN}]}
+    result = subprocess.run(
+        [sys.executable, str(ws / ".tax-advisor" / "taxcalc_recheck.py")],
+        input=json.dumps(request),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=_bytecode_env(),
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["ok"] is True
+    assert _caches(ws) == []
+
+
+def test_taxcalc_server_writes_no_pycache(ws):
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "arithmetic", "arguments": {"op": "add", "operands": ["1", "2"]}},
+        },
+    ]
+    result = subprocess.run(
+        [sys.executable, str(ws / ".tax-advisor" / "taxcalc_server.py")],
+        input="".join(json.dumps(m) + "\n" for m in messages),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=_bytecode_env(),
+    )
+    assert result.returncode == 0, result.stderr
+    replies = [json.loads(line) for line in result.stdout.splitlines()]
+    assert len(replies) == 2 and not replies[1]["result"].get("isError", False)
+    assert _caches(ws) == []

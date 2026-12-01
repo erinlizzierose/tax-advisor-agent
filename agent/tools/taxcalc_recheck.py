@@ -12,6 +12,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Dict, List, Literal, Optional, Set, Tuple
 
+sys.dont_write_bytecode = True  # this folder is protected: never write __pycache__ into it
+
 import taxcalc_math
 
 
