@@ -23,8 +23,9 @@ EXACT_OPS = ("add", "subtract", "multiply")
 
 ROUNDING_MODES = {"half_up": ROUND_HALF_UP, "down": ROUND_DOWN}
 
+# A grouped amount starts with a nonzero digit: "0,500" is most likely a decimal comma
 _AMOUNT_RE = re.compile(
-    r"(?P<int>[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.(?P<frac>[0-9]{1,%d}))?" % MAX_DECIMAL_PLACES
+    r"(?P<int>[0-9]+|[1-9][0-9]{0,2}(?:,[0-9]{3})+)(?:\.(?P<frac>[0-9]{1,%d}))?" % MAX_DECIMAL_PLACES
 )
 _MINUS_SIGNS = ("-", "\u2212")
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -32,6 +33,7 @@ PAYMENT_KINDS = ("withholding", "estimated", "other")
 REVIEW_FLAGS = ("timely_mailing", "disaster_postponement", "disability")
 FILING_YEARS = 3
 PAYMENT_YEARS = 2
+STATUTORY_DUE_MONTH = 4
 STATUTORY_DUE_DAY = 15
 SATURDAY = 5
 SUNDAY = 6
@@ -230,18 +232,24 @@ def capital_loss_carryover(
     }
 
 
-def _basis_items(name: str, items: object) -> List[Any]:
+_ADDITION = 0
+_REDUCTION = 1
+
+
+def _basis_items(name: str, items: object, kind: int) -> List[Any]:
     if not isinstance(items, list):
-        raise CalcError("%s must be a list of {label, amount} items" % name)
+        raise CalcError("%s must be a list of {date, label, amount} items" % name)
     parsed = []
     for index, item in enumerate(items):
         where = "%s[%d]" % (name, index)
-        if not isinstance(item, dict) or set(item) != {"label", "amount"}:
-            raise CalcError("%s must be an object with label and amount" % where)
+        if not isinstance(item, dict) or set(item) != {"date", "label", "amount"}:
+            raise CalcError("%s must be an object with date, label and amount" % where)
         label = item["label"]
         if not isinstance(label, str) or not label:
             raise CalcError("%s.label must be a non-empty string" % where)
-        parsed.append((label, _named_amount("%s '%s'" % (where, label), item["amount"], True)))
+        when = _named_date("%s.date" % where, item["date"])
+        amount = _named_amount("%s '%s'" % (where, label), item["amount"], True)
+        parsed.append((when, kind, index, label, amount))
     return parsed
 
 
@@ -249,21 +257,22 @@ def basis_rollforward(
     opening: str, additions: List[Dict[str, str]], reductions: List[Dict[str, str]]
 ) -> Dict[str, str]:
     running = _named_amount("opening", opening, non_negative=True)
-    add_items = _basis_items("additions", additions)
-    reduce_items = _basis_items("reductions", reductions)
+    # Date order; on the same date additions come before reductions, each list in its given order
+    steps = sorted(
+        _basis_items("additions", additions, _ADDITION) + _basis_items("reductions", reductions, _REDUCTION),
+        key=lambda step: step[:3],
+    )
 
     with localcontext() as ctx:
         ctx.prec = WORKING_PRECISION
         ctx.traps[Inexact] = True
         try:
-            for _label, amount in add_items:
-                running = running + amount
-            for label, amount in reduce_items:
-                running = running - amount
+            for when, kind, _index, label, amount in steps:
+                running = running + amount if kind == _ADDITION else running - amount
                 if running < 0:
                     raise CalcError(
-                        "basis below zero by %s at reduction '%s'"
-                        % (format_amount(-running), label)
+                        "basis below zero by %s at reduction '%s' dated %s"
+                        % (format_amount(-running), label, when.isoformat())
                     )
         except DecimalException as exc:
             raise CalcError("arithmetic failed: %s" % type(exc).__name__)
@@ -301,19 +310,25 @@ def _anniversary(start: date, years: int) -> Optional[date]:
 def refund_deadline(
     filing_date: str,
     due_date: str,
+    extended_due_date: str,
     payments: List[Dict[str, str]],
     holidays: List[Dict[str, str]],
     flags: List[str],
 ) -> Dict[str, str]:
     # due_date is the statutory last day, never the 7503-shifted or extended one:
-    # 6513(a), 6513(b)(1) and Rev. Rul. 2003-41 (Situation 1)
+    # 6072(a), 6513(a), 6513(b)(1) and Rev. Rul. 2003-41 (Situation 1)
     filed = _named_date("filing_date", filing_date)
     due = _named_date("due_date", due_date)
-    if due.day != STATUTORY_DUE_DAY:
+    if due.month != STATUTORY_DUE_MONTH or due.day != STATUTORY_DUE_DAY:
         raise CalcError(
-            "due_date must be the statutory due date (the 15th day of the fourth month), "
-            "without extension and not moved by \u00a77503"
+            "due_date must be April 15 (the statutory due date for a calendar-year individual return), "
+            "without extension and not moved by \u00a77503; fiscal-year returns are not supported"
         )
+    extended = None
+    if extended_due_date != "":
+        extended = _named_date("extended_due_date", extended_due_date)
+        if extended <= due:
+            raise CalcError('extended_due_date must be after due_date, or "" when there is no extension')
 
     deemed_payments = []
     for index, item in enumerate(_dict_items("payments", payments, {"date", "kind"})):
@@ -335,6 +350,12 @@ def refund_deadline(
             raise CalcError("flags entries must be among: %s" % ", ".join(REVIEW_FLAGS))
 
     needs_review = bool(flags)
+    # A return filed late without a covering extension: withholding and estimated tax are
+    # deemed paid on the due date, which can fall outside the 6511(b)(2)(A) lookback of a
+    # claim made by the 3-year date, so the refundable amount may be nil
+    # (Rev. Rul. 76-511, as described in Rev. Rul. 2003-41)
+    if filed > due and (extended is None or filed > extended):
+        needs_review = True
     deemed_filing = max(filed, due)
     three_year = _anniversary(deemed_filing, FILING_YEARS)
     latest_payment = max(deemed_payments) if deemed_payments else None
@@ -387,6 +408,18 @@ INPUT_SOURCE_KEYS: Dict[str, List[str]] = {
         "lt_carryover_in",
         "limit",
     ],
-    "basis_rollforward": ["opening", "additions[*].amount", "reductions[*].amount"],
-    "refund_deadline": ["filing_date", "due_date", "payments[*].date", "holidays[*].date"],
+    "basis_rollforward": [
+        "opening",
+        "additions[*].date",
+        "additions[*].amount",
+        "reductions[*].date",
+        "reductions[*].amount",
+    ],
+    "refund_deadline": [
+        "filing_date",
+        "due_date",
+        "extended_due_date",
+        "payments[*].date",
+        "holidays[*].date",
+    ],
 }

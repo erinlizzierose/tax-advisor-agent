@@ -752,7 +752,8 @@ def _input_keys(function: str, inputs: dict) -> List[str]:
     keys = []
     for pattern in taxcalc_math.INPUT_SOURCE_KEYS.get(function, []):
         if "[*]" not in pattern:
-            if pattern in inputs:
+            # "" is an absent optional input, such as no extended_due_date: nothing to cite
+            if pattern in inputs and inputs[pattern] != "":
                 keys.append(pattern)
             continue
         base, _, rest = pattern.partition("[*]")

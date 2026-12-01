@@ -677,10 +677,11 @@ SHEET_2022 = "03_TAX_YEARS/TY_2022/WORKING/CALCULATIONS.md"
 ACCEPT = "03_TAX_YEARS/TY_2022/Filing/acceptance.md"
 
 
-def _deadline_sheet(flags="[]"):
+def _deadline_sheet(flags="[]", extended="", extra_sources=""):
     inputs = (
-        '{"filing_date":"2023-03-01","due_date":"2023-04-15","payments":[{"date":"2023-04-15","kind":"withholding"}],'
-        '"holidays":[],"flags":%s}' % flags
+        '{"filing_date":"2023-03-01","due_date":"2023-04-15","extended_due_date":"%s",'
+        '"payments":[{"date":"2023-04-15","kind":"withholding"}],'
+        '"holidays":[],"flags":%s}' % (extended, flags)
     )
     if flags == "[]":
         final, status = "2026-04-15", "computed"
@@ -692,8 +693,25 @@ def _deadline_sheet(flags="[]"):
         % (final, status)
     )
     sources = "filing_date: [S: %s]; due_date: [S: %s]; payments[0].date: [S: %s]" % (ACCEPT, ACCEPT, ACCEPT)
-    row = "| C-2022-01 | Refund window | refund_deadline | %s | %s | %s | current |" % (inputs, result, sources)
+    row = "| C-2022-01 | Refund window | refund_deadline | %s | %s | %s%s | current |" % (
+        inputs,
+        result,
+        sources,
+        extra_sources,
+    )
     return CALC_HEADER + "\n" + SEP7 + "\n" + row + "\n"
+
+
+def test_empty_extended_due_date_needs_no_source(tmp_path):
+    disk = {ACCEPT: "Filed March 1, 2023. Due 2023-04-15. Withholding 2023-04-15. Extended to 2023-10-16.\n"}
+    assert _check(tmp_path, disk, {SHEET_2022: _deadline_sheet()}) == []
+    problems = _check(tmp_path, disk, {SHEET_2022: _deadline_sheet(extended="2023-10-16")})
+    assert len(problems) == 1 and "C-2022-01 input extended_due_date has no source" in problems[0]
+    cited = _deadline_sheet(extended="2023-10-16", extra_sources="; extended_due_date: [S: %s]" % ACCEPT)
+    assert _check(tmp_path, disk, {SHEET_2022: cited}) == []
+    stray = _deadline_sheet(extra_sources="; extended_due_date: [S: %s]" % ACCEPT)
+    problems = _check(tmp_path, disk, {SHEET_2022: stray})
+    assert len(problems) == 1 and "Sources names extended_due_date, which is not an input" in problems[0]
 
 
 DEADLINES = (
@@ -727,7 +745,7 @@ def test_deadline_lines_needs_review_when_both_dates_are_empty(tmp_path):
     sheet = "03_TAX_YEARS/TY_2026/WORKING/CALCULATIONS.md"
     src = "03_TAX_YEARS/TY_2026/Filing/acceptance.md"
     row = (
-        '| C-2026-01 | Refund window | refund_deadline | {"due_date":"2027-04-15","filing_date":"2028-02-29",'
+        '| C-2026-01 | Refund window | refund_deadline | {"due_date":"2027-04-15","extended_due_date":"","filing_date":"2028-02-29",'
         '"flags":[],"holidays":[],"payments":[{"date":"2027-04-15","kind":"withholding"}]} | '
         '{"deemed_filing_date":"2028-02-29","final_deadline":"","latest_deemed_payment":"2027-04-15",'
         '"status":"needs_review","three_year_date":"","two_year_date":"2029-04-15","unadjusted_deadline":""} | '

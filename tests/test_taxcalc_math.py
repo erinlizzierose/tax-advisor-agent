@@ -44,6 +44,12 @@ def test_parse_amount_forms():
         "5.",
         "1,50",
         ",500",
+        "0,500",
+        "000,500",
+        "012,345",
+        "0,000,500",
+        "-0,500",
+        "(0,500)",
         "-(5)",
         "(5",
         "\u0665",
@@ -57,6 +63,14 @@ def test_parse_amount_rejects(value):
 def test_parse_amount_limits_accepted():
     assert parse_amount("9" * 15) == Decimal("9" * 15)
     assert parse_amount("0.123456") == Decimal("0.123456")
+
+
+def test_parse_amount_thousands_groups_after_a_nonzero_lead():
+    assert parse_amount("0") == Decimal("0")
+    assert parse_amount("0.50") == Decimal("0.50")
+    assert parse_amount("1,000,500") == Decimal("1000500")
+    assert parse_amount("100,000") == Decimal("100000")
+    assert parse_amount("(1,050)") == Decimal("-1050")
 
 
 def test_arithmetic_exact():
@@ -283,48 +297,208 @@ def test_clc_worksheet_line4_is_capped_by_line3():
 def test_clc_rejects_negative_carryover_in():
     with pytest.raises(CalcError, match="lt_carryover_in"):
         _clc("100000", "0", "0", "0", "-1", "3000")
+    with pytest.raises(CalcError, match="st_carryover_in"):
+        _clc("100000", "0", "0", "-0.01", "0", "3000")
+
+
+def test_clc_rejects_negative_limit():
+    with pytest.raises(CalcError, match="limit"):
+        _clc("100000", "0", "-5000", "0", "0", "-3000")
+
+
+def test_clc_cents():
+    # Line 16 = -3,234.81; line 11 = 3,000 - 1,234.56 = 1,765.44; line 13 = 2,000.25 - 1,765.44
+    assert _clc("1000.50", "-1234.56", "-2000.25", "0", "0", "3000") == {
+        "deduction_used": "3000",
+        "worksheet_line4": "3000",
+        "st_carryover_out": "0",
+        "lt_carryover_out": "234.81",
+        "total_carryover_out": "234.81",
+    }
+
+
+def test_clc_net_loss_equal_to_limit():
+    assert _clc("50000", "-1000", "-2000", "0", "0", "3000") == {
+        "deduction_used": "3000",
+        "worksheet_line4": "3000",
+        "st_carryover_out": "0",
+        "lt_carryover_out": "0",
+        "total_carryover_out": "0",
+    }
+
+
+def test_clc_zero_limit_carries_everything():
+    assert _clc("50000", "-500", "-5000", "0", "0", "0") == {
+        "deduction_used": "0",
+        "worksheet_line4": "0",
+        "st_carryover_out": "500",
+        "lt_carryover_out": "5000",
+        "total_carryover_out": "5500",
+    }
+
+
+def test_clc_overall_gain_uses_up_carryovers():
+    assert _clc("50000", "2000", "3000", "500", "1000", "3000") == {
+        "deduction_used": "0",
+        "worksheet_line4": "0",
+        "st_carryover_out": "0",
+        "lt_carryover_out": "0",
+        "total_carryover_out": "0",
+    }
+
+
+def test_clc_all_zeros():
+    assert _clc("0", "0", "0", "0", "0", "0") == {
+        "deduction_used": "0",
+        "worksheet_line4": "0",
+        "st_carryover_out": "0",
+        "lt_carryover_out": "0",
+        "total_carryover_out": "0",
+    }
+
+
+def test_clc_out_of_range():
+    big = "9" * 15
+    with pytest.raises(CalcError, match="taxable_income"):
+        _clc("1" * 16, "0", "0", "0", "0", "3000")
+    # Short-term loss of twice the largest amount carries out more than 15 digits
+    with pytest.raises(CalcError, match="result out of range"):
+        _clc("0", "-" + big, "0", big, "0", "3000")
+
+
+def _worksheet_reference(income, st_net, lt_net, st_in, lt_in, limit):
+    """Independent Fraction version of Schedule D lines 7, 15, 16, 21 and the worksheet's branches."""
+    from fractions import Fraction
+
+    income, st_net, lt_net, st_in, lt_in, limit = (
+        Fraction(v.replace(",", "")) for v in (income, st_net, lt_net, st_in, lt_in, limit)
+    )
+    line7 = st_net - st_in
+    line15 = lt_net - lt_in
+    line16 = line7 + line15
+    line21 = min(limit, -line16) if line16 < 0 else Fraction(0)
+    w1, w2 = income, line21
+    w3 = w1 + w2 if w1 + w2 > 0 else Fraction(0)
+    w4 = min(w2, w3)
+    w5 = w8 = Fraction(0)
+    if line7 < 0:  # "If line 7 of Schedule D is a loss, go to line 5; otherwise, skip lines 5 through 8"
+        w5 = -line7
+        w6 = line15 if line15 > 0 else Fraction(0)
+        w7 = w4 + w6
+        w8 = w5 - w7 if w5 - w7 > 0 else Fraction(0)
+    w13 = Fraction(0)
+    if line15 < 0:  # "If line 15 of Schedule D is a loss, go to line 9; otherwise, skip lines 9 through 13"
+        w9 = -line15
+        w10 = line7 if line7 > 0 else Fraction(0)
+        w11 = w4 - w5 if w4 - w5 > 0 else Fraction(0)
+        w12 = w10 + w11
+        w13 = w9 - w12 if w9 - w12 > 0 else Fraction(0)
+    return {
+        "deduction_used": line21,
+        "worksheet_line4": w4,
+        "st_carryover_out": w8,
+        "lt_carryover_out": w13,
+        "total_carryover_out": w8 + w13,
+    }
+
+
+def test_clc_matches_independent_worksheet():
+    import random
+    from fractions import Fraction
+
+    rng = random.Random(20261130)
+
+    def amount(signed):
+        cents = rng.choice([0, 0, rng.randint(1, 500000), rng.randint(1, 50000000)])
+        text = "%d.%02d" % divmod(cents, 100) if rng.random() < 0.5 else str(cents // 100)
+        return "-" + text if signed and rng.random() < 0.6 and text.strip("0.") else text
+
+    for _ in range(2000):
+        args = (
+            amount(True),
+            amount(True),
+            amount(True),
+            amount(False),
+            amount(False),
+            rng.choice(["3000", "1500", "0", "2999.99", amount(False)]),
+        )
+        got = _clc(*args)
+        want = _worksheet_reference(*args)
+        assert {k: Fraction(v) for k, v in got.items()} == want, args
+
+
+def _item(date, label, amount):
+    return {"date": date, "label": label, "amount": amount}
 
 
 def test_basis_rollforward():
     result = taxcalc_math.basis_rollforward(
-        "400000", [{"label": "closing costs", "amount": "1700"}], []
+        "400000", [_item("2024-07-15", "closing costs", "1700")], []
     )
     assert result == {"closing": "401700"}
 
 
-def test_basis_additions_first_then_reductions():
+def test_basis_same_date_additions_before_reductions():
     result = taxcalc_math.basis_rollforward(
         "1000",
-        [{"label": "improvement", "amount": "500"}],
-        [{"label": "depreciation", "amount": "1200"}, {"label": "casualty", "amount": "300"}],
+        [_item("2024-12-31", "improvement", "500")],
+        [_item("2024-12-31", "depreciation", "1200"), _item("2024-12-31", "casualty", "300")],
     )
     assert result == {"closing": "0"}
 
 
+def test_basis_applies_items_in_date_order():
+    # Final review I2: in date order the 2023 reduction takes basis below zero
+    # before the 2024 addition, so the call must fail and name 2023.
+    with pytest.raises(CalcError) as info:
+        taxcalc_math.basis_rollforward(
+            "1,000",
+            [_item("2024-03-01", "contribution", "2,000")],
+            [_item("2023-06-30", "return of capital", "1,500")],
+        )
+    assert str(info.value) == "basis below zero by 500 at reduction 'return of capital' dated 2023-06-30"
+
+
+def test_basis_date_order_ignores_list_order():
+    # Listed out of date order: the 2022 addition still comes before the 2023 reduction
+    result = taxcalc_math.basis_rollforward(
+        "100",
+        [_item("2024-01-10", "late", "5"), _item("2022-05-01", "early", "900")],
+        [_item("2023-02-01", "loss", "1000")],
+    )
+    assert result == {"closing": "5"}
+
+
 def test_basis_below_zero():
     with pytest.raises(CalcError, match="500") as info:
-        taxcalc_math.basis_rollforward("1000", [], [{"label": "depreciation", "amount": "1500"}])
-    assert str(info.value) == "basis below zero by 500 at reduction 'depreciation'"
+        taxcalc_math.basis_rollforward("1000", [], [_item("2024-12-31", "depreciation", "1500")])
+    assert str(info.value) == "basis below zero by 500 at reduction 'depreciation' dated 2024-12-31"
 
 
 def test_basis_rejects_bad_items():
     with pytest.raises(CalcError, match="repairs"):
-        taxcalc_math.basis_rollforward("10", [{"label": "repairs", "amount": "-1"}], [])
+        taxcalc_math.basis_rollforward("10", [_item("2024-01-01", "repairs", "-1")], [])
     with pytest.raises(CalcError):
-        taxcalc_math.basis_rollforward("10", [{"label": "", "amount": "1"}], [])
+        taxcalc_math.basis_rollforward("10", [_item("2024-01-01", "", "1")], [])
     with pytest.raises(CalcError):
-        taxcalc_math.basis_rollforward("10", [{"amount": "1"}], [])
+        taxcalc_math.basis_rollforward("10", [{"amount": "1", "date": "2024-01-01"}], [])
+    with pytest.raises(CalcError, match="date"):
+        taxcalc_math.basis_rollforward("10", [{"label": "x", "amount": "1"}], [])
+    with pytest.raises(CalcError, match=r"additions\[0\]\.date"):
+        taxcalc_math.basis_rollforward("10", [_item("2024-02-30", "x", "1")], [])
+    with pytest.raises(CalcError, match=r"reductions\[0\]\.date"):
+        taxcalc_math.basis_rollforward("10", [], [_item("", "x", "1")])
     with pytest.raises(CalcError):
-        taxcalc_math.basis_rollforward("10", {"label": "x", "amount": "1"}, [])
+        taxcalc_math.basis_rollforward("10", _item("2024-01-01", "x", "1"), [])
     with pytest.raises(CalcError):
-        taxcalc_math.basis_rollforward("10", [], [{"label": "x", "amount": 1}])
+        taxcalc_math.basis_rollforward("10", [], [_item("2024-01-01", "x", 1)])
     with pytest.raises(CalcError, match="opening"):
         taxcalc_math.basis_rollforward("-5", [], [])
 
 
-def _deadline(filing, due, payments=(), holidays=(), flags=()):
+def _deadline(filing, due, payments=(), holidays=(), flags=(), extended=""):
     return taxcalc_math.refund_deadline(
-        filing, due, list(payments), list(holidays), list(flags)
+        filing, due, extended, list(payments), list(holidays), list(flags)
     )
 
 
@@ -334,6 +508,7 @@ def test_deadline_sample_household():
         "2023-04-15",
         [{"date": "2023-01-15", "kind": "withholding"}],
         [{"date": "2026-10-12", "name": "Columbus Day"}],
+        extended="2023-10-16",
     )
     assert result == {
         "deemed_filing_date": "2023-10-12",
@@ -380,19 +555,71 @@ def test_deadline_latest_payment_is_used():
 
 
 def test_deadline_holiday_after_weekend():
-    # Filed late (after the due date), so deemed filing 2023-04-18 gives a Saturday
+    # Filed on extension after the due date, so deemed filing 2023-04-18 gives a Saturday
     # three-year date (2026-04-18); the Monday after is a listed holiday
     result = _deadline(
-        "2023-04-18", "2023-04-15", [], [{"date": "2026-04-20", "name": "Observance"}]
+        "2023-04-18",
+        "2023-04-15",
+        [],
+        [{"date": "2026-04-20", "name": "Observance"}],
+        extended="2023-10-16",
     )
     assert result["unadjusted_deadline"] == "2026-04-18"
     assert result["final_deadline"] == "2026-04-21"
 
 
 def test_deadline_weekend_without_holiday():
-    result = _deadline("2023-04-18", "2023-04-15")
+    result = _deadline("2023-04-18", "2023-04-15", extended="2023-10-16")
     assert result["unadjusted_deadline"] == "2026-04-18"
     assert result["final_deadline"] == "2026-04-20"
+
+
+def test_deadline_late_without_extension_needs_review():
+    # Final review I1: withholding is deemed paid on the due date, which can fall outside
+    # the 6511(b)(2)(A) lookback of a claim made near the 3-year date.
+    result = _deadline("2025-06-01", "2023-04-15", [{"date": "2023-01-15", "kind": "withholding"}])
+    assert result == {
+        "deemed_filing_date": "2025-06-01",
+        "three_year_date": "2028-06-01",
+        "latest_deemed_payment": "2023-04-15",
+        "two_year_date": "2025-04-15",
+        "unadjusted_deadline": "2028-06-01",
+        "final_deadline": "",
+        "status": "needs_review",
+    }
+
+
+def test_deadline_filed_after_the_extension_needs_review():
+    result = _deadline("2023-10-17", "2023-04-15", extended="2023-10-16")
+    assert result["status"] == "needs_review"
+    assert result["final_deadline"] == ""
+    assert result["unadjusted_deadline"] == "2026-10-17"
+
+
+def test_deadline_filed_on_the_extended_date_is_computed():
+    result = _deadline("2023-10-16", "2023-04-15", extended="2023-10-16")
+    assert result["status"] == "computed"
+    assert result["final_deadline"] == "2026-10-16"
+
+
+def test_deadline_extension_does_not_matter_for_timely_returns():
+    plain = _deadline("2023-04-10", "2023-04-15")
+    extended = _deadline("2023-04-10", "2023-04-15", extended="2023-10-16")
+    assert plain == extended
+    assert plain["final_deadline"] == "2026-04-15"
+
+
+def test_deadline_rejects_bad_extended_due_date():
+    with pytest.raises(CalcError, match="extended_due_date"):
+        _deadline("2023-10-12", "2023-04-15", extended="2023-04-15")
+    with pytest.raises(CalcError, match="extended_due_date"):
+        _deadline("2023-10-12", "2023-04-15", extended="2023-03-01")
+    with pytest.raises(CalcError, match="extended_due_date"):
+        _deadline("2023-10-12", "2023-04-15", extended="2023-10-32")
+    with pytest.raises(CalcError, match="extended_due_date"):
+        _deadline("2023-10-12", "2023-04-15", extended="October 16")
+    with pytest.raises(CalcError, match="extended_due_date"):
+        _deadline("2023-10-12", "2023-04-15", extended=None)
 
 
 def test_deadline_flags_need_review():
@@ -418,6 +645,17 @@ def test_deadline_rejects_non_statutory_due_date():
     assert _deadline("2023-02-01", "2023-04-15")["status"] == "computed"
 
 
+@pytest.mark.parametrize("due", ["2024-10-15", "2025-10-15", "2023-05-15", "2024-06-15", "2024-01-15"])
+def test_deadline_due_date_must_be_april_15(due):
+    # Final review C1: the Form 4868 extended date (October 15) passed a day-only check
+    with pytest.raises(CalcError) as info:
+        _deadline("2024-08-01", due, [{"date": "2024-03-01", "kind": "withholding"}])
+    assert str(info.value) == (
+        "due_date must be April 15 (the statutory due date for a calendar-year individual return), "
+        "without extension and not moved by \u00a77503; fiscal-year returns are not supported"
+    )
+
+
 def test_deadline_rejects_bad_input():
     good = ("2023-02-01", "2023-04-15")
     with pytest.raises(CalcError, match="filing_date"):
@@ -441,7 +679,7 @@ def test_deadline_rejects_bad_input():
     with pytest.raises(CalcError, match="flags"):
         _deadline(*good, flags="timely_mailing")
     with pytest.raises(CalcError, match="payments"):
-        taxcalc_math.refund_deadline(good[0], good[1], None, [], [])
+        taxcalc_math.refund_deadline(good[0], good[1], "", None, [], [])
 
 
 def test_no_holiday_dates_in_source():
@@ -463,12 +701,15 @@ def test_registries():
     assert taxcalc_math.INPUT_SOURCE_KEYS["arithmetic"] == ["operands[*]"]
     assert taxcalc_math.INPUT_SOURCE_KEYS["basis_rollforward"] == [
         "opening",
+        "additions[*].date",
         "additions[*].amount",
+        "reductions[*].date",
         "reductions[*].amount",
     ]
     assert taxcalc_math.INPUT_SOURCE_KEYS["refund_deadline"] == [
         "filing_date",
         "due_date",
+        "extended_due_date",
         "payments[*].date",
         "holidays[*].date",
     ]

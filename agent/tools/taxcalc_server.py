@@ -61,6 +61,7 @@ def _basis_items(description: str) -> Dict[str, Any]:
         "description": description,
         "items": _object(
             {
+                "date": _string("the date of the item. " + _DATE_NOTE),
                 "label": _string("a short non-empty name for the item"),
                 "amount": _amount("the amount, zero or more"),
             }
@@ -126,14 +127,15 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "basis_rollforward",
         "description": (
-            "Roll a basis forward: opening plus every addition less every reduction, in the order given. "
-            "Fails if the basis would go below zero, naming the reduction. Returns closing."
+            "Roll a basis forward: opening plus every addition less every reduction, applied in date order; "
+            "on the same date, additions come before reductions. "
+            "Fails if the basis would go below zero at any step, naming the reduction and its date. Returns closing."
         ),
         "inputSchema": _object(
             {
                 "opening": _amount("the opening basis, zero or more"),
-                "additions": _basis_items("increases to basis; use [] for none"),
-                "reductions": _basis_items("decreases to basis, applied in the order given; use [] for none"),
+                "additions": _basis_items("increases to basis, each with its date; use [] for none"),
+                "reductions": _basis_items("decreases to basis, each with its date; use [] for none"),
             }
         ),
     },
@@ -142,15 +144,20 @@ TOOLS: List[Dict[str, Any]] = [
         "description": (
             "Refund claim deadline: the later of 3 years after the deemed filing date and 2 years after "
             "the latest deemed payment, moved to the next day that is not a weekend or a listed holiday. "
-            "Holidays are an input. Any flag, or a 29 February date, gives status needs_review and no "
-            "final_deadline."
+            "Holidays are an input. Calendar-year individual returns only. Any flag, a 29 February date, "
+            "or a return filed after the due date without an extension covering the filing date gives "
+            "status needs_review and no final_deadline."
         ),
         "inputSchema": _object(
             {
                 "filing_date": _string("the date the return was filed. " + _DATE_NOTE),
                 "due_date": _string(
-                    "the statutory due date (the 15th day of the fourth month), without extension "
-                    "and not moved by \u00a77503. " + _DATE_NOTE
+                    "April 15 of the year after the tax year: the statutory due date (the 15th day of the "
+                    "fourth month), without extension and not moved by \u00a77503. " + _DATE_NOTE
+                ),
+                "extended_due_date": _string(
+                    "the extended due date when an extension was granted, as cited; \"\" when there was "
+                    "no extension. Otherwise " + _DATE_NOTE + ", after due_date"
                 ),
                 "payments": {
                     "type": "array",

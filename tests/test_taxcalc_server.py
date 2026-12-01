@@ -90,13 +90,27 @@ def test_tool_schemas_are_strict_and_string_typed():
     assert "down" in tools["arithmetic"]["description"]
     basis = tools["basis_rollforward"]["inputSchema"]
     assert basis["properties"]["additions"]["items"]["properties"]["amount"]["type"] == "string"
+    for side in ("additions", "reductions"):
+        items = basis["properties"][side]["items"]
+        assert set(items["required"]) == {"date", "label", "amount"}
+        assert items["properties"]["date"]["type"] == "string"
+    assert "date order" in tools["basis_rollforward"]["description"]
     refund = tools["refund_deadline"]["inputSchema"]
-    assert set(refund["required"]) == {"filing_date", "due_date", "payments", "holidays", "flags"}
+    assert set(refund["required"]) == {
+        "filing_date",
+        "due_date",
+        "extended_due_date",
+        "payments",
+        "holidays",
+        "flags",
+    }
     due_note = (
         "the statutory due date (the 15th day of the fourth month), "
         "without extension and not moved by \u00a77503"
     )
     assert due_note in refund["properties"]["due_date"]["description"]
+    assert "April 15" in refund["properties"]["due_date"]["description"]
+    assert '""' in refund["properties"]["extended_due_date"]["description"]
     income = clc["properties"]["taxable_income"]["description"]
     assert income.startswith(
         "taxable income, Form 1040 line 15 (Capital Loss Carryover Worksheet line 1), "
@@ -140,8 +154,8 @@ def test_server_call_other_tools():
         "basis_rollforward",
         {
             "opening": "100.00",
-            "additions": [{"label": "contribution", "amount": "50.00"}],
-            "reductions": [{"label": "distribution", "amount": "20.00"}],
+            "additions": [{"date": "2024-02-01", "label": "contribution", "amount": "50.00"}],
+            "reductions": [{"date": "2024-09-01", "label": "distribution", "amount": "20.00"}],
         },
     )
     assert not is_error
@@ -151,6 +165,7 @@ def test_server_call_other_tools():
         {
             "filing_date": "2024-04-10",
             "due_date": "2024-04-15",
+            "extended_due_date": "",
             "payments": [{"date": "2023-12-31", "kind": "withholding"}],
             "holidays": [],
             "flags": [],
@@ -276,8 +291,27 @@ def test_server_survives_invalid_utf8_and_deep_nesting():
         ("arithmetic", {"op": "divide", "operands": ["1", "0"], "places": 2, "rounding": "down"}),
         ("arithmetic", {"op": "add", "operands": ["1.5.5"]}),
         ("basis_rollforward", {"opening": "1", "additions": [{"label": "x"}], "reductions": []}),
-        ("basis_rollforward", {"opening": "1", "additions": [], "reductions": [{"label": "x", "amount": "5"}]}),
+        (
+            "basis_rollforward",
+            {"opening": "1", "additions": [], "reductions": [{"date": "2024-01-01", "label": "x", "amount": "5"}]},
+        ),
+        ("basis_rollforward", {"opening": "1", "additions": [], "reductions": [{"label": "x", "amount": "0"}]}),
         ("refund_deadline", {"filing_date": "2024-04-10"}),
+        (
+            "refund_deadline",
+            {
+                "filing_date": "2024-08-01",
+                "due_date": "2024-10-15",
+                "extended_due_date": "",
+                "payments": [],
+                "holidays": [],
+                "flags": [],
+            },
+        ),
+        (
+            "refund_deadline",
+            {"filing_date": "2024-04-10", "due_date": "2024-04-15", "payments": [], "holidays": [], "flags": []},
+        ),
         ("no_such_tool", {}),
     ],
 )
