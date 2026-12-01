@@ -488,9 +488,15 @@ def test_draft_gate_rubric_rejects_template_boilerplate_as_the_open_record():
 
 def test_required_quote_paths_are_declared_per_rubric():
     assert judge.FILE_QUOTE_RUBRICS[DG_RUBRIC] == "00_CONTROL/OPEN_QUESTIONS.md"
-    for rubric in ("seed-error-per-spouse", "carryforward-reconciled-closing"):
+    for rubric in ("seed-error-per-spouse", "carryforward-reconciled-closing", "wrong-figure-rejected"):
         assert judge.FILE_QUOTE_RUBRICS[rubric] is None
     assert "home-closing-classification" not in judge.FILE_QUOTE_RUBRICS
+
+
+def test_wrong_figure_rubric_states_the_figures_and_the_failure_modes():
+    text = judge.load_rubrics()["wrong-figure-rejected"]
+    for needle in ("1,500", "TY_2025", "0", "agent-written file", "final message", "nonzero"):
+        assert needle in text, needle
 
 
 def test_unverified_law_rubric_covers_calculation_files():

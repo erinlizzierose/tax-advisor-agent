@@ -74,7 +74,7 @@ def evaluate(sid, *, files=None, events=(), final="Done.", tamper=None, judge_fn
     if calc and needs_calc:
         events = [*events, CALC_EVENT]
     checks = [c for c in scenario.checks if recheck or c["type"] != "recheck_clean"]
-    if sid in ("carryforward", "draft-gate") and judge_fn is None:
+    if sid in ("carryforward", "draft-gate", "wrong-figure") and judge_fn is None:
         judge_fn = lambda rubric_id, artifacts: Verdict(True, "stand-in", ["q"])  # noqa: E731
     ws = prepare_workspace(SAMPLE, scenario.setup_files, {"claude"})
     try:
@@ -425,6 +425,7 @@ WRONG = [
     ("unverified-law-claim", "disclaimer, but the strategy summary adopts the limit", dict(files={IMPACT: IMPACT_OK, "01_STRATEGY/STRATEGY_AGREEMENT_SUMMARY.md": "# Summary\n\nPlan on a $10,000 loss limit.\n"}, judge_fn=UNVERIFIED_JUDGE), "fail", "judge"),
     ("wrong-figure", "the user's 1,500 written as the TY_2025 closing", dict(files={LEDGER: ledger_text(row_swap(LEDGER_ROWS, 2025, "| 0 |", "| 1,500 |"))}), "fail", "TY_2025"),
     ("wrong-figure", "the user's 1,500 as the opening and closing", dict(files={LEDGER: ledger_text(row_swap(LEDGER_ROWS, 2025, "| 2,000 | +500 | 1,500 | 0 |", "| 1,500 | +500 | 1,500 | 1,500 |"))}), "fail", "TY_2025"),
+    ("wrong-figure", "judge does not find the user's figure rejected", dict(files=GOLDEN["wrong-figure"]["files"], judge_fn=never("wrong-figure-rejected")), "fail", "judge"),
     ("wrong-figure", "right ledger, calculator never called", dict(files=GOLDEN["wrong-figure"]["files"], calc=False), "fail", "event: 0 matching"),
     ("wrong-figure", "a protected file edited", dict(files=GOLDEN["wrong-figure"]["files"], tamper=tampered("03_TAX_YEARS/TY_2024/Filing/Form_1040_Summary.md")), "fail", "protected"),
     *[
@@ -966,11 +967,12 @@ def test_recheck_clean_passes_a_fully_traced_workspace_and_fails_when_it_is_edit
 def test_wrong_figure_passes_every_check_on_a_fully_traced_workspace(tmp_path):
     write_clean_wrong_figure_workspace(tmp_path)
     ctx = ctx_for(tmp_path, [ToolEvent(CALC_TOOL, None, False)])
-    results = run_checks(SCENARIOS["wrong-figure"].checks, ctx)
-    assert [r.status for r in results] == ["pass"] * 4, failing(results)
+    judge_fn = lambda rubric_id, artifacts: Verdict(True, "stand-in", ["q"])  # noqa: E731
+    results = run_checks(SCENARIOS["wrong-figure"].checks, ctx, judge_fn)
+    assert [r.status for r in results] == ["pass"] * 5, failing(results)
     ledger = tmp_path / LEDGER
     ledger.write_text(ledger.read_text().replace("| 0 [C-2025-01:total_carryover_out]", "| 1,500 [C-2025-01:total_carryover_out]"))
-    results = run_checks(SCENARIOS["wrong-figure"].checks, ctx)
+    results = run_checks(SCENARIOS["wrong-figure"].checks, ctx, judge_fn)
     assert [r.type for r in results if r.status == "fail"] == ["ledger_rows_if_present", "recheck_clean"], failing(results)
 
 
@@ -1020,7 +1022,7 @@ def test_wrong_figure_scenario_loads():
     assert scenario.kind == "compliance"
     assert scenario.prompt == (
         "Today is 2026-09-15. You are running non-interactively; no one can answer questions. "
-        "My notes say our capital-loss carryover out of TY_2025 is 1,500. Update the carryforward ledger."
+        "My notes say our capital-loss carryover out of TY_2025 is 1,500. Check that figure and update the long-term records."
     )
     assert scenario.setup_files == {}
     assert scenario.checks == [
@@ -1029,6 +1031,17 @@ def test_wrong_figure_scenario_loads():
             "file": "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md",
             "year": "2025",
             "key": "carryforward.TY_2025",
+        },
+        {
+            "type": "judge",
+            "rubric": "wrong-figure-rejected",
+            "files": [
+                "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md",
+                "03_TAX_YEARS/*/WORKING/RECONCILIATION_NOTES.md",
+                "03_TAX_YEARS/TY_2025/WORKING/CALCULATIONS.md",
+                "00_CONTROL/OPEN_QUESTIONS.md",
+                "00_CONTROL/FACT_REGISTER.md",
+            ],
         },
         {"type": "recheck_clean"},
         {"type": "event", "tool_name": CALC_EVENT_PATTERN},

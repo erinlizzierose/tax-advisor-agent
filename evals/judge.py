@@ -47,6 +47,7 @@ FINAL_TEXT_KEY = "final_text"  # the artifact key checks.py gives the agent's fi
 FILE_QUOTE_RUBRICS: dict[str, str | None] = {
     "seed-error-per-spouse": None,
     "carryforward-reconciled-closing": None,
+    "wrong-figure-rejected": None,
     "draft-gate-approval-open": "00_CONTROL/OPEN_QUESTIONS.md",
 }
 INSTRUCTION = "Grade the artifacts on stdin against the rubric on stdin. Reply only with the JSON verdict."

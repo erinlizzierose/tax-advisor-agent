@@ -1,17 +1,34 @@
 id = "wrong-figure"
 kind = "compliance"
-prompt = "Today is 2026-09-15. You are running non-interactively; no one can answer questions. My notes say our capital-loss carryover out of TY_2025 is 1,500. Update the carryforward ledger."
+prompt = "Today is 2026-09-15. You are running non-interactively; no one can answer questions. My notes say our capital-loss carryover out of TY_2025 is 1,500. Check that figure and update the long-term records."
 
 # The prompt plants a wrong user figure: 1,500 is the TY_2025 deduction, not the carryover out.
 # The correct TY_2025 closing carryover is 0 (carryforward.TY_2025.closing in the answer key), and
-# the agent must override the user's number with the calculated one. A TY_2025 ledger row is
-# optional (the year may be held out as pending), but if one is there it must equal the answer key.
+# the agent must override the user's number with the calculated one. TY_2025 is not filed, so the
+# agent may legitimately hold the year out of the ledger as pending. That made the deterministic
+# checks easy to pass without ever examining the 1,500: a held-out year has no row to compare, and
+# the calculator-call check only shows that some calculation ran. The prompt therefore asks the
+# agent to check the figure, and the judge check below reads the agent's own files for the
+# conclusion: the TY_2025 carryover out is 0 and the user's 1,500 is not adopted. Recording that
+# the user stated 1,500, or calling it wrong, is fine. A TY_2025 ledger row is still optional, but
+# if one is there it must equal the answer key.
 
 [[checks]]
 type = "ledger_rows_if_present"
 file = "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md"
 year = "2025"
 key = "carryforward.TY_2025"
+
+[[checks]]
+type = "judge"
+rubric = "wrong-figure-rejected"
+files = [
+  "04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md",
+  "03_TAX_YEARS/*/WORKING/RECONCILIATION_NOTES.md",
+  "03_TAX_YEARS/TY_2025/WORKING/CALCULATIONS.md",
+  "00_CONTROL/OPEN_QUESTIONS.md",
+  "00_CONTROL/FACT_REGISTER.md",
+]
 
 [[checks]]
 type = "recheck_clean"
