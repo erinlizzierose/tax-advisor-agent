@@ -30,11 +30,11 @@ Destination values are `core`, `docs-only`, or a skill ID. A section can list mo
 | 9 | tax-law-research | Research Mandate: authority tiers, research labels. |
 | 10 | tax-law-research | Annual Law Refresh. |
 | 11 | tax-document-inventory | Document Inventory and Completeness Gate. |
-| 12 | tax-amendment-window | Actual Amendment-Deadline Procedure. |
+| 12 | tax-amendment-window, tax-calculations | Actual Amendment-Deadline Procedure. |
 | 13 | tax-prior-year-review | Prior-Year Return Review Procedure. |
 | 14 | tax-amendment-window | Amendment Decision Gate. |
-| 15 | tax-prior-year-review | Cross-Year Reconciliation. |
-| 16 | tax-filing-workflow | Current-Year Filing Workflow, phases F1–F13. |
+| 15 | tax-prior-year-review, tax-calculations | Cross-Year Reconciliation. |
+| 16 | tax-filing-workflow, tax-calculations | Current-Year Filing Workflow, phases F1–F13. |
 | 17 | tax-filing-workflow | Priority Checklist. |
 | 18 | tax-law-research | Tax Position Memo Standard. |
 | 19 | core | Ad-Hoc Question Protocol. |

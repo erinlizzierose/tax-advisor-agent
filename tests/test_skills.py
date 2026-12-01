@@ -14,6 +14,7 @@ EXPECTED_SKILLS = {
     "tax-filing-workflow",
     "tax-annual-rollover",
     "tax-session-close",
+    "tax-calculations",
 }
 NON_SKILL_DESTINATIONS = {"core", "docs-only"}
 
@@ -48,7 +49,7 @@ def routed_sections() -> dict[int, list[str]]:
     return rows
 
 
-def test_exactly_the_eight_skills_exist():
+def test_exactly_the_nine_skills_exist():
     found = {p.name for p in SKILLS_DIR.iterdir() if p.is_dir()}
     assert found == EXPECTED_SKILLS
     for skill_id in EXPECTED_SKILLS:
@@ -75,6 +76,7 @@ def test_referenced_templates_exist():
             "STRATEGY_IMPACT_NOTE.md",
         },
         "tax-amendment-window": {"AMENDMENT_WINDOW.md"},
+        "tax-calculations": {"CALCULATIONS.md"},
     }
     for skill_id, names in required.items():
         referenced = set(TEMPLATE_REF.findall(skill_text(skill_id)))
@@ -326,6 +328,102 @@ def test_skills_have_no_home_directory_paths():
         text = path.read_text(encoding="utf-8")
         assert "/Users/" not in text, path
         assert "/home/" not in text, path
+
+
+CALC_SKILL = "tax-calculations"
+CALC_TEMPLATE = SKILLS_DIR / CALC_SKILL / "templates" / "CALCULATIONS.md"
+AMENDMENT_TEMPLATE = SKILLS_DIR / "tax-amendment-window" / "templates" / "AMENDMENT_WINDOW.md"
+
+
+def test_calc_skill_states_trace_syntax():
+    text = skill_text(CALC_SKILL)
+    for phrase in (
+        "[C-YYYY-NN]",
+        "[C-YYYY-NN:output_name]",
+        "[S: ",
+        "[U: YYYY-MM-DD]",
+        "superseded by",
+        "03_TAX_YEARS/TY_YYYY/WORKING/CALCULATIONS.md",
+        "| ID | Purpose | Function | Inputs | Result | Sources | Status |",
+        "00_CONTROL/FACT_REGISTER.md",
+        "[tax-advisor-recheck] blocked:",
+        "Inputs:",
+        "Result:",
+    ):
+        assert phrase in text, phrase
+
+
+def test_calc_skill_has_startup_race_rule():
+    text = " ".join(skill_text(CALC_SKILL).split())
+    assert (
+        "If the calculator tool is not in your tool list, do not compute: do a non-numeric step "
+        "(read files) and check again; never estimate"
+    ) in text
+
+
+def test_calc_skill_worked_example_rechecks_clean():
+    """The skill's example rows parse and recompute to the results they show."""
+    import taxcalc_math
+    from taxcalc_recheck import parse_calc_sheet
+
+    text = skill_text(CALC_SKILL)
+    header = "| ID | Purpose | Function | Inputs | Result | Sources | Status |"
+    rows = [line for line in text.splitlines() if line.startswith("| C-2025-")]
+    assert len(rows) >= 2
+    parsed = parse_calc_sheet("\n".join([header, "|---|---|---|---|---|---|---|", *rows]) + "\n")
+    for row in parsed:
+        computed = taxcalc_math.FUNCTIONS[row.function](**row.inputs)
+        assert computed == row.result, row.id
+        if row.function == "arithmetic":
+            wanted = {"operands[%d]" % i for i in range(len(row.inputs["operands"]))}
+        else:
+            wanted = set(taxcalc_math.INPUT_SOURCE_KEYS[row.function])
+        assert set(row.sources) == wanted, row.id
+        assert all(trace.kind != "user" for trace in row.sources.values()), row.id
+    carryover = next(row for row in parsed if row.function == "capital_loss_carryover")
+    assert carryover.result["total_carryover_out"] == "0"
+    assert carryover.result["deduction_used"] == "1500.00"
+
+
+def test_calc_template_header_exact():
+    from taxcalc_recheck import parse_calc_sheet
+
+    text = CALC_TEMPLATE.read_text(encoding="utf-8")
+    assert "| ID | Purpose | Function | Inputs | Result | Sources | Status |" in text.splitlines()
+    assert parse_calc_sheet(text) == []
+
+
+def test_amendment_template_has_tagged_deadline_lines():
+    lines = AMENDMENT_TEMPLATE.read_text(encoding="utf-8").splitlines()
+    unadjusted = [line for line in lines if line.startswith("Unadjusted deadline:")]
+    final = [line for line in lines if line.startswith("Refund-claim deadline:")]
+    assert len(unadjusted) == 1 and "[C-YYYY-NN:unadjusted_deadline]" in unadjusted[0]
+    assert len(final) == 1 and "[C-YYYY-NN:final_deadline]" in final[0]
+    text = "\n".join(lines)
+    for flag in ("timely_mailing", "disaster_postponement", "disability"):
+        assert flag in text, flag
+    assert "15th day of the fourth month" in text
+    assert "refund_deadline" in text
+
+
+def test_amendment_skill_uses_the_calculator_for_deadlines():
+    text = " ".join(skill_text("tax-amendment-window").split())
+    for phrase in ("refund_deadline", "unadjusted_deadline", "final_deadline", "needs review", "Rev. Rul. 2003-41"):
+        assert phrase in text, phrase
+
+
+def test_prior_year_ledger_cells_are_tagged():
+    text = " ".join(skill_text("tax-prior-year-review").split())
+    for phrase in ("total_carryover_out", "capital_loss_carryover", "tax-calculations", "explanation"):
+        assert phrase in text, phrase
+
+
+def test_filing_gate_has_ready_line():
+    text = skill_text("tax-filing-workflow")
+    assert "Filing readiness: READY" in text
+    assert "## Inputs to verify" in text
+    assert "tick" in text
+    assert "tax-calculations" in text
 
 
 def test_skills_respect_write_boundaries():

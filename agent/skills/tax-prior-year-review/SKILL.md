@@ -29,7 +29,7 @@ Create or update `03_TAX_YEARS/TY_YYYY/WORKING/RETURN_RECONSTRUCTION.md`. Captur
 - overpayment applied forward;
 - carryforwards into and out of the year.
 
-Every figure points to its source document (page, form or line when practical). Keep source figures, derived calculations, authority and recommendations separate.
+Every figure points to its source document (page, form or line when practical) with an `[S: …]` citation, and every derived figure carries the tag of its calculation row (see `tax-calculations`). Keep source figures, derived calculations, authority and recommendations separate.
 
 ### Search for issues
 
@@ -131,7 +131,7 @@ Store the detailed reconciliation for each affected year in `03_TAX_YEARS/TY_YYY
 
 ### Mismatches are blocking
 
-Any mismatch is a **blocking issue** until it is explained, or until the user has marked it immaterial. A mismatch counts as explained only when its cause is documented in `RECONCILIATION_NOTES.md` and no question about it remains open in `00_CONTROL/OPEN_QUESTIONS.md`. Your own explanation, however confident, doesn't clear it while you are still asking the user to confirm anything about it. You can't mark a mismatch immaterial yourself, even one with no tax effect for that year: say why you think it is immaterial and ask the user. When a filed or reported figure disagrees with the reconciled figure, record both explicitly in `RECONCILIATION_NOTES.md`, in the form "reported X vs reconciled Y" (with the source of each), and mark the item `BLOCKING` until explained. Don't pick one silently. Don't carry the unexplained number into a later year or into the long-term ledger. Add the open item to `00_CONTROL/OPEN_QUESTIONS.md`.
+Any mismatch is a **blocking issue** until it is explained, or until the user has marked it immaterial. A mismatch counts as explained only when its cause is documented in `RECONCILIATION_NOTES.md` and no question about it remains open in `00_CONTROL/OPEN_QUESTIONS.md`. Your own explanation, however confident, doesn't clear it while you are still asking the user to confirm anything about it. You can't mark a mismatch immaterial yourself, even one with no tax effect for that year: say why you think it is immaterial and ask the user. When a filed or reported figure disagrees with the reconciled figure, record both explicitly in `RECONCILIATION_NOTES.md`, in the form "reported X vs reconciled Y" (cite X to the filed return and tag Y to its calculation row), and mark the item `BLOCKING` until explained. Don't pick one silently. Don't carry the unexplained number into a later year or into the long-term ledger. Add the open item to `00_CONTROL/OPEN_QUESTIONS.md`.
 
 ### Long-term ledgers
 
@@ -161,22 +161,25 @@ Keep its projected or unconfirmed amounts in that year's `RECONCILIATION_NOTES.m
 ```markdown
 | Year | Opening | Current-year result | Deduction used | Closing |
 |---|---|---|---|---|
-| YYYY | 0 | 0 | 0 | 0 |
+| YYYY | <amount> [C-YYYY-NN:total_carryover_out] | <amount> [S: <path> <line>] | <amount> [C-YYYY-NN:deduction_used] | <amount> [C-YYYY-NN:total_carryover_out] |
 ```
 
 Rules for the rows:
 
+- Every amount cell holds one amount and its trace, zero included (load `tax-calculations` for the tag and citation rules). Compute each derived cell with the calculator; never write a ledger figure you worked out yourself.
+- Closing is tagged `[C-YYYY-NN:total_carryover_out]` from that year's `capital_loss_carryover` row. Opening carries the same tag as the previous row's Closing. Current-year result is cited to the return or tagged to the row that computed it.
+- Deduction used is tagged `…:deduction_used` from the same row when that row's `taxable_income` is zero or more; worksheet line 4 then equals the Schedule D line 21 deduction. When `taxable_income` is negative, add an `arithmetic` `subtract` row with operands Opening, Current-year result and Closing, each tagged or cited, and tag Deduction used to that row.
 - Opening equals the previous row's Closing. A break in that chain is a mismatch and is blocking.
 - Column meanings (capital-loss section):
   - **Opening** is the carryover in, a positive amount.
   - **Current-year result** is the year's own net capital gain (positive) or loss (negative), before any carryover.
   - **Deduction used** is the amount of the carryover and current-year net loss treated as absorbed against ordinary income under §1212(b)(2), a positive amount: the smaller of the Schedule D line 21 loss (as a positive number) and taxable income plus that loss, not below zero. That is the Capital Loss Carryover Worksheet line 4 amount for that year, not the Schedule D line 21 deduction. The two are equal unless taxable income before the capital-loss deduction is below the line 21 amount; when taxable income is low or negative, line 4 is smaller (verify the limit and the worksheet for the year with `tax-law-research`).
   - **Closing** is the carryover out, which becomes the next year's Opening.
-- Gains first absorb the opening carryover. So Closing = max(0, Opening − Current-year result) − Deduction used. Carryover absorbed by current-year gains is reflected in the max(…) term; the §1212(b)(2) amount is recorded once, in Deduction used, so no amount is subtracted twice.
-- Capital-loss carryovers keep their short-term or long-term character (§1212(b)(1)). Record that year's short-term and long-term carryover (Capital Loss Carryover Worksheet lines 8 and 13, or the filed return's worksheet) in that year's `WORKING/RECONCILIATION_NOTES.md` and as a note line under the ledger table, not as extra table columns. The two must sum to Closing. The character matters because next year's Opening enters Schedule D lines 6 and 14 separately, and short-term carryover offsets short-term gains (taxed at ordinary rates) before long-term ones; the total alone cannot reproduce that split.
-- Amendment adjustments go in `RECONCILIATION_NOTES.md` for the affected years, not as hidden changes to these columns. When an amendment changes a row, revise the row's figures to the reconciled amounts and cite the note.
+- Gains first absorb the opening carryover. So Closing = max(0, Opening − Current-year result) − Deduction used. Carryover absorbed by current-year gains is reflected in the max(…) term; the §1212(b)(2) amount is recorded once, in Deduction used, so no amount is subtracted twice. This formula is an explanation for reading the row, not the check: the Closing figure comes from the `capital_loss_carryover` row.
+- Capital-loss carryovers keep their short-term or long-term character (§1212(b)(1)). Record that year's short-term and long-term carryover (Capital Loss Carryover Worksheet lines 8 and 13, or the filed return's worksheet) in that year's `WORKING/RECONCILIATION_NOTES.md` and as a note line under the ledger table, not as extra table columns, tagged `…:st_carryover_out` and `…:lt_carryover_out` from the same row. The two must sum to Closing. The character matters because next year's Opening enters Schedule D lines 6 and 14 separately, and short-term carryover offsets short-term gains (taxed at ordinary rates) before long-term ones; the total alone cannot reproduce that split.
+- Amendment adjustments go in `RECONCILIATION_NOTES.md` for the affected years, not as hidden changes to these columns. When an amendment changes a row, revise the row's figures to the reconciled amounts, tagged to new calculation rows that supersede the old ones, and cite the note.
 - For another attribute (charitable, credit, passive loss), keep the same header and chain, and state its one-line column meanings under that section's heading before the first row.
-- Worked example, illustrative round numbers only, not a ledger entry:
+- Worked example, illustrative round numbers only, not a ledger entry (a real row carries its tags; see `tax-calculations`):
 
 ```markdown
 | Year | Opening | Current-year result | Deduction used | Closing |
@@ -193,6 +196,6 @@ Rules for the rows:
 - Amendments not traced into later years. Calculate the dependency chain first.
 - Lost carryforward records. Keep the ledger current and the evidence path on every row.
 - Basis taken from the broker without checking. Verify it against transfers, noncovered status, reinvested distributions, wash sales and equity-compensation records.
-- Software or AI arithmetic standing in for reconciliation. Reconcile each material figure to its source document.
+- Software or AI arithmetic standing in for reconciliation. Reconcile each material figure to its source document, and compute with the calculator.
 - Applying current thresholds to older years, and treating proposed law as enacted. Use `tax-law-research` for each year's own figures.
 - Assuming the state follows the federal treatment. Review state items separately.

@@ -41,9 +41,9 @@ The rules below are to **verify with primary authority for the specific tax year
 6. Check for disaster relief, special postponements, combat-zone rules or other applicable extensions.
 7. Research the federal refund-claim limitation that applies to that return and the specific claim.
 8. Check for special limitation periods relevant to the issue, such as specific losses, credits or other statutory exceptions.
-9. Calculate the unadjusted deadline, apply any weekend or holiday adjustment, and state the last practical filing date for the claim.
+9. Compute the federal deadline with the calculator's `refund_deadline` tool (load `tax-calculations`) and record the row in that year's `CALCULATIONS.md`. Pass the statutory due date as `due_date`: the 15th day of the fourth month, without extension and not moved by §7503 (§6513(a), (b)(1); Rev. Rul. 2003-41). A form that shows a later "original due date" (such as April 18) is showing the §7503 filing day; pass the 15th anyway and say why. Pass each payment, each cited legal holiday that could move the final day, and any flag that applies: `timely_mailing`, `disaster_postponement` or `disability`. State the last practical filing date for the claim.
 10. Separately research the state amendment or refund deadline and any obligation to notify the state of a federal change.
-11. Record authority and calculation in `03_TAX_YEARS/TY_YYYY/WORKING/AMENDMENT_WINDOW.md`, built from `templates/AMENDMENT_WINDOW.md`.
+11. Record authority and calculation in `03_TAX_YEARS/TY_YYYY/WORKING/AMENDMENT_WINDOW.md`, built from `templates/AMENDMENT_WINDOW.md`. The `Unadjusted deadline:` line holds the row's `unadjusted_deadline` with its tag, as in `YYYY-MM-DD [C-YYYY-NN:unadjusted_deadline]`, and the `Refund-claim deadline:` line holds `final_deadline` the same way. Keep the label and the date on one line. If the row's status is `needs_review`, write "needs review" and the tag on the Refund-claim line instead of a date, and explain the flag.
 
 ### Required output for each year
 

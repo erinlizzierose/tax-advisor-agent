@@ -16,6 +16,7 @@ SKILLS = {
     "tax-filing-workflow",
     "tax-annual-rollover",
     "tax-session-close",
+    "tax-calculations",
 }
 VALID_DESTINATIONS = SKILLS | {"core", "docs-only"}
 

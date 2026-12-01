@@ -14,6 +14,7 @@ SKILLS = [
     "tax-filing-workflow",
     "tax-annual-rollover",
     "tax-session-close",
+    "tax-calculations",
 ]
 
 CALC_TOOLS = [
@@ -110,6 +111,15 @@ def rule_index(rules: list[dict], action: str, resource: str, effect: str) -> in
 
 def test_core_under_2000_words():
     assert len(read_core().split()) < 2000
+
+
+def test_core_requires_calculator_and_traces():
+    tool_line = read_core().splitlines()[2]
+    assert "file tools, web access, and the `taxcalc` calculator" in tool_line
+    rule = next(line for line in read_core().splitlines() if line.startswith("16. "))
+    assert len(rule.split()) - 1 <= 45
+    for phrase in ("calculator", "CALCULATIONS.md", "tax-calculations", "never work around it"):
+        assert phrase in rule, phrase
 
 
 def test_core_is_body_only():

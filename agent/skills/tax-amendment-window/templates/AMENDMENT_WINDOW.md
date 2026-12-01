@@ -26,11 +26,18 @@ Deemed payment date(s):
 
 ## Calculation
 
+Calculator inputs (one `refund_deadline` row in `03_TAX_YEARS/TY_YYYY/WORKING/CALCULATIONS.md`, each input cited in its Sources):
+- filing_date: the actual filing date.
+- due_date: the statutory due date, the 15th day of the fourth month after the tax year ends, without extension and not moved by §7503 (§6513(a), (b)(1); Rev. Rul. 2003-41). Use it even when a form shows a later "original due date".
+- payments: each actual payment date, kind withholding, estimated or other.
+- holidays: the legal holidays (including D.C. legal holidays) that could move the final day, each cited.
+- flags: timely_mailing, disaster_postponement, disability, or none. Any flag gives status needs_review and no final date; then write "needs review" and the tag on the Refund-claim deadline line instead of a date.
+
 General limitation rule:
 Special rule, if applicable:
-Unadjusted deadline:
+Unadjusted deadline: YYYY-MM-DD [C-YYYY-NN:unadjusted_deadline]
 Holiday/weekend adjustment:
-Refund-claim deadline:
+Refund-claim deadline: YYYY-MM-DD [C-YYYY-NN:final_deadline]
 Days remaining as of the analysis date:
 Lookback conclusion:
 

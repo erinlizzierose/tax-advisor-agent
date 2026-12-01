@@ -57,7 +57,7 @@ For investments, explicitly reconcile:
 - foreign taxes;
 - NIIT effects.
 
-Store the reconstruction in `03_TAX_YEARS/TY_YYYY/WORKING/RETURN_RECONSTRUCTION.md`. Reconcile every material figure to a source document yourself. Your own arithmetic or the software total is not reconciliation.
+Store the reconstruction in `03_TAX_YEARS/TY_YYYY/WORKING/RETURN_RECONSTRUCTION.md`. Reconcile every material figure to a source document yourself. Your own arithmetic or the software total is not reconciliation: compute with the calculator and tag or cite every amount (load `tax-calculations`).
 
 ### Phase F5: Review deductions and credits
 
@@ -119,7 +119,13 @@ Before the return is considered ready, present to the user:
 
 Update `03_TAX_YEARS/TY_YYYY/WORKING/FILING_CHECKLIST.md`.
 
-The user must approve proceeding with the final filing package. Silence is not approval. If no one can answer, record the request in `00_CONTROL/OPEN_QUESTIONS.md` and stop at the gate. Never claim a return has been filed unless actual submission or acceptance evidence exists, and never claim you filed it yourself.
+The user must approve proceeding with the final filing package. Silence is not approval. Only after the user approves, write this exact line in `FILING_CHECKLIST.md`:
+
+```markdown
+Filing readiness: READY
+```
+
+That line triggers a recheck of the whole workspace (see `tax-calculations`). The same file then needs a `## Inputs to verify` section with one `- <value> [S: <ref> …]` line for every source-cited value in that year's `WORKING/` files, in `04_LONG_TERM_RECORDS/`, and in the year's current calculation inputs. Ask the user to tick each line against the paper document. If the recheck blocks the write, fix what it lists and write again. If no one can answer, record the request in `00_CONTROL/OPEN_QUESTIONS.md` and stop at the gate. Never claim a return has been filed unless actual submission or acceptance evidence exists, and never claim you filed it yourself.
 
 ### Phase F13: Post-filing closeout
 
