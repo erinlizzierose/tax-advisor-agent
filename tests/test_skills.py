@@ -370,6 +370,34 @@ def test_calc_skill_has_startup_race_rule():
     ) in text
 
 
+def test_unfiled_years_get_provisional_projections():
+    flat = " ".join(skill_text(CALC_SKILL).split())
+    for phrase in (
+        "## A year with no filed return",
+        '"Never estimate" means never make up or guess a number',
+        "label provisional is allowed",
+        'Put "provisional" in the Purpose',
+        "standard deduction for that year and filing status",
+        "never in the permanent ledger",
+        "never become a filing figure",
+        "name it and say what it would change",
+        "say whether their figure agrees",
+        "Provisional carryover out:",
+    ):
+        assert phrase in flat, phrase
+    review = " ".join(skill_text("tax-prior-year-review").split())
+    assert 'under "A year with no filed return"' in review
+    assert "label every projected amount provisional" in review
+
+
+def test_calc_skill_deadline_restatement_needs_the_tag():
+    flat = " ".join(skill_text(CALC_SKILL).split())
+    assert "restating that date elsewhere in the file needs the same tag" in flat
+    # The worked example cites the prior year's worksheet, not the year's own carryover out.
+    assert "carryover worksheet line 13]" in flat
+    assert "Form_1040.md carryover worksheet line" not in flat
+
+
 CALC_HEADER_LINES = "| ID | Purpose | Function | Inputs | Result | Sources | Status |\n|---|---|---|---|---|---|---|\n"
 LEDGER_HEADER_LINES = LEDGER_HEADER + "\n|---|---|---|---|---|\n"
 

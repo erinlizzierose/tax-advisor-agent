@@ -15,7 +15,7 @@ Four tools. In Claude Code they are `mcp__taxcalc__<name>`; in OpenCode, `taxcal
 
 - `arithmetic`: `op` is `add`, `subtract`, `multiply`, `divide` or `round`. `divide` and `round` need `places` (0 to 6) and `rounding`: `"half_up"` (the IRS rounding rule) or `"down"`. A result with more than 6 decimals is rejected; round it explicitly.
 - `capital_loss_carryover`: the Schedule D lines and the Capital Loss Carryover Worksheet. The `limit` is an input you research for the year and filing status. `deduction_used` is the Schedule D line 21 deduction; `worksheet_line4` is the amount treated as used under §1212(b)(2), which a ledger's Deduction used column records.
-  - `taxable_income` is worksheet line 1: Form 1040 line 15 as it would be if a negative amount were allowed. A filed return shows 0 on line 15 when the true figure is negative, so don't copy a 0 from line 15. Compute line 11 minus line 14 (adjusted gross income less the deductions; check the line numbers on that year's form) with `arithmetic`, cite both lines, and pass that row's tag.
+  - `taxable_income` is worksheet line 1: Form 1040 line 15 as it would be if a negative amount were allowed. A filed return shows 0 on line 15 when the true figure is negative, so don't copy a 0 from line 15. Compute line 11 minus line 14 (adjusted gross income less the deductions; check the line numbers on that year's form) with `arithmetic`, cite both lines, and pass that row's tag. For a year with no filed return, project it instead (see "A year with no filed return").
 - `basis_rollforward`: opening plus additions less reductions. Each item is `{date, label, amount}`. The calculator applies the items in date order, additions first on the same date, and rejects any step that takes the basis below zero, naming the reduction and its date.
 - `refund_deadline`: the §6511 later-of date for a calendar-year individual return, rolled past weekends and the holidays you pass in.
 
@@ -75,14 +75,14 @@ Every money amount needs a trace: any figure with `$`, a thousands separator, or
 
 ## Worked example: a made-up household's 2020 carryover
 
-This household is invented for the example and has nothing to do with any workspace. The couple file jointly, and 2020 was a low-income year. Their filed 2020 Form 1040 shows adjusted gross income of 23,450 on line 11 and the 24,800 standard deduction on line 14, so line 15 shows 0. Worksheet line 1 needs the amount line 15 would have been if it could go negative, so the TY_2020 sheet first computes it from the two cited lines. The long-term carryover in comes from the 2019 worksheet row.
+This household is invented for the example and has nothing to do with any workspace. The couple file jointly, and 2020 was a low-income year. Their filed 2020 Form 1040 shows adjusted gross income of 23,450 on line 11 and the 24,800 standard deduction on line 14, so line 15 shows 0. Worksheet line 1 needs the amount line 15 would have been if it could go negative, so the TY_2020 sheet first computes it from the two cited lines. The long-term carryover in comes from the 2019 worksheet row. The 2019 carryover in is cited to the worksheet from the 2018 return (lines 8 and 13 there), not to the carryover 2019 sends out.
 
 The TY_2019 sheet holds the prior year's row:
 
 ```markdown
 | ID | Purpose | Function | Inputs | Result | Sources | Status |
 |---|---|---|---|---|---|---|
-| C-2019-04 | 2019 capital loss carryover | capital_loss_carryover | {"limit":"3,000","lt_carryover_in":"8,400","lt_net_before_carryover":"-1,300","st_carryover_in":"0","st_net_before_carryover":"0","taxable_income":"61,200"} | {"deduction_used":"3000","lt_carryover_out":"6700","st_carryover_out":"0","total_carryover_out":"6700","worksheet_line4":"3000"} | taxable_income: [S: 03_TAX_YEARS/TY_2019/Filing/Form_1040.md line 15]; st_net_before_carryover: [S: 03_TAX_YEARS/TY_2019/Investments/1099B_Harborview.md short-term totals]; lt_net_before_carryover: [S: 03_TAX_YEARS/TY_2019/Investments/1099B_Harborview.md long-term totals]; st_carryover_in: [S: 03_TAX_YEARS/TY_2019/Filing/Form_1040.md carryover worksheet line 8]; lt_carryover_in: [S: 03_TAX_YEARS/TY_2019/Filing/Form_1040.md carryover worksheet line 13]; limit: [S: 02_RESEARCH/LAW_REFRESH_CURRENT.md §1211(b)] | current |
+| C-2019-04 | 2019 capital loss carryover | capital_loss_carryover | {"limit":"3,000","lt_carryover_in":"8,400","lt_net_before_carryover":"-1,300","st_carryover_in":"0","st_net_before_carryover":"0","taxable_income":"61,200"} | {"deduction_used":"3000","lt_carryover_out":"6700","st_carryover_out":"0","total_carryover_out":"6700","worksheet_line4":"3000"} | taxable_income: [S: 03_TAX_YEARS/TY_2019/Filing/Form_1040.md line 15]; st_net_before_carryover: [S: 03_TAX_YEARS/TY_2019/Investments/1099B_Harborview.md short-term totals]; lt_net_before_carryover: [S: 03_TAX_YEARS/TY_2019/Investments/1099B_Harborview.md long-term totals]; st_carryover_in: [S: 03_TAX_YEARS/TY_2019/Filing/Form_1040.md 2018 return's carryover worksheet line 8]; lt_carryover_in: [S: 03_TAX_YEARS/TY_2019/Filing/Form_1040.md 2018 return's carryover worksheet line 13]; limit: [S: 02_RESEARCH/LAW_REFRESH_CURRENT.md §1211(b)] | current |
 ```
 
 The TY_2020 sheet:
@@ -99,17 +99,28 @@ Once both returns are final, `04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md` cites
 ```markdown
 | Year | Opening | Current-year result | Deduction used | Closing |
 |---|---|---|---|---|
-| 2019 | 8,400 [S: 03_TAX_YEARS/TY_2019/Filing/Form_1040.md carryover worksheet line 13] | (1,300.00) [S: 03_TAX_YEARS/TY_2019/Investments/1099B_Harborview.md long-term totals] | 3,000 [C-2019-04:worksheet_line4] | 6,700 [C-2019-04:total_carryover_out] |
+| 2019 | 8,400 [S: 03_TAX_YEARS/TY_2019/Filing/Form_1040.md 2018 return's carryover worksheet line 13] | (1,300.00) [S: 03_TAX_YEARS/TY_2019/Investments/1099B_Harborview.md long-term totals] | 3,000 [C-2019-04:worksheet_line4] | 6,700 [C-2019-04:total_carryover_out] |
 | 2020 | 6,700 [C-2019-04:total_carryover_out] | (600.00) [S: 03_TAX_YEARS/TY_2020/Investments/1099B_Harborview.md long-term totals] | 1,650 [C-2020-02:worksheet_line4] | 5,650 [C-2020-02:total_carryover_out] |
 ```
 
 In 2020 the 600 loss adds to the 6,700 carried in, for a 7,300 net loss. Schedule D line 21 allows the 3,000 limit, but taxable income figured as if negative is -1,350, so worksheet line 3 is 1,650 and only 1,650 counts as used. The other 5,650 carries into 2021. Copying line 15's 0 would have made line 4 the full 3,000 and understated the carryover by 1,350.
+
+## A year with no filed return
+
+"Never estimate" means never make up or guess a number. A projection you compute with the calculator from a year's own documents and label provisional is allowed, and you are expected to make one when the user asks about a year whose return isn't filed yet.
+
+- Build provisional taxable income as rows on that year's sheet. Add the income the year's documents show (W-2 box 1 wages, 1099 interest and dividends, the capital gain or loss as Form 1040 line 7 would show it, and so on), each cited to its document. Subtract the standard deduction for that year and filing status, cited to a `02_RESEARCH/` note that records its authority, or the itemized deductions the documents support. Use the calculator for every step and keep a negative result as it is.
+- Put "provisional" in the Purpose of each of these rows and of every row that uses them, such as `2021 provisional taxable income`, and call the result provisional wherever you write it.
+- Provisional amounts stay in that year's `WORKING/RECONCILIATION_NOTES.md` and `CALCULATIONS.md`. They are never in the permanent ledger and never become a filing figure.
+- If a document the projection needs is missing, name it and say what it would change, as in "no 1099-INT from the savings bank; its interest would raise taxable income". Don't fill the gap.
+- When the user asks you to check their figure for that year, write your own provisional result in the notes and say whether their figure agrees: `Provisional carryover out: 4,100 [C-2021-03:total_carryover_out]. The user's 3,900 [S: 00_CONTROL/FACT_REGISTER.md] does not agree.`
 
 ## What the recheck also checks
 
 - **Carryforward ledger.** In every table of `04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md` that has Opening and Closing columns, each Opening equals the previous row's Closing. A Closing amount is tagged `…:total_carryover_out` and a Deduction used amount `…:worksheet_line4`, both from a current `capital_loss_carryover` row. Cells with no amount (`—`, `pending`) are skipped. Tag the first row's Opening to the prior year's worksheet row, or cite it to the filed return. That file holds the capital-loss carryforward only; give any other carryforward (charitable, net operating loss) its own ledger file.
 - **Amendment windows.** Compute the `refund_deadline` row before you write `AMENDMENT_WINDOW.md`.
   - The `Unadjusted deadline:` and `Refund-claim deadline:` lines each hold one date, the row's `unadjusted_deadline` or `final_deadline`, followed by the row's tag naming that output, on the same line as the label.
+  - Any line that names the unadjusted or refund-claim deadline and holds a date is checked like the labelled line, so restating that date elsewhere in the file needs the same tag.
   - Any other line that says "deadline" may hold a date only with a trace, or when the date equals a computed deadline. A state deadline cites its `02_RESEARCH/` note. One date per deadline line.
   - When the row's status is `needs_review`, a line whose date is empty in the row says "needs review" with its tag instead of a date. That is always the Refund-claim line, and the Unadjusted line too when that date is empty (a 29 February date). Explain the cause on the next line, not on the deadline line.
   - If you can't compute the row yet, leave both deadline lines out and record why under "Missing evidence".

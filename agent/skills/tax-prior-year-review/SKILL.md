@@ -152,7 +152,7 @@ A year that isn't final for a ledger (its return isn't filed, or a `BLOCKING` it
 - 2025: pending, return not filed. Projection in `03_TAX_YEARS/TY_2025/WORKING/RECONCILIATION_NOTES.md`.
 ```
 
-Keep its projected or unconfirmed amounts in that year's `RECONCILIATION_NOTES.md`.
+Keep its projected or unconfirmed amounts in that year's `RECONCILIATION_NOTES.md`. Build a projection from that year's documents as `tax-calculations` describes under "A year with no filed return", and label every projected amount provisional.
 
 ### CARRYFORWARD_LEDGER.md format
 

@@ -1552,6 +1552,7 @@ DISK_2022 = {ACCEPT: "Filed March 1, 2023. Due 2023-04-15. Withholding 2023-04-1
         "The deadline to claim is April 16, 2026.",
         "State deadline: 2027-04-15",
         "The refund-claim deadline is 2026-04-16.",
+        "The refund-claim deadline is 2026-04-15.",  # the computed date, restated without its tag
         "| Refund-claim deadline | 2026-04-16 |",
     ],
 )
