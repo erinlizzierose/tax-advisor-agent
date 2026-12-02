@@ -7,7 +7,7 @@ description: Load before computing or writing any number. Use it to run the taxc
 
 Every number you derive comes from the `taxcalc` calculator, and every amount you write can be traced to a calculation row or a source. A recheck runs before each write and blocks any number it cannot trace or recompute. This covers the amendment-deadline procedure (Manual §12), cross-year reconciliation (Manual §15) and the filing workflow (Manual §16).
 
-The recheck only blocks numbers that contradict your own calculation rows or the files you cite. It cannot tell that a figure the user gives you is wrong. Checking a figure, whether the user's, a filed return's or your own, means recomputing it with the calculator from cited documents and writing down the result you reached. A conditional answer you never resolve ("fully used if income is high enough") is not a check when the documents settle it.
+The recheck only blocks numbers that contradict your own calculation rows or the files you cite. It cannot tell that a figure the user gives you is wrong. Checking a figure, whether the user's, a filed return's or your own, means recomputing it with the calculator from cited documents and writing down the result you reached. A check ends in a figure: state the result you computed, provisional when the year isn't filed, and name any assumption it rests on. A conditional answer you never resolve is not a check when the documents settle it.
 
 ## The calculator
 
@@ -109,7 +109,7 @@ In 2020 the 600 loss adds to the 6,700 carried in, for a 7,300 net loss. Schedul
 
 "Never estimate" means never make up or guess a number. A projection you compute with the calculator from a year's own documents and label provisional is allowed, and you are expected to make one when the user asks about a year whose return isn't filed yet.
 
-- Build provisional taxable income as rows on that year's sheet. Add the income the year's documents show (W-2 box 1 wages, 1099 interest and dividends, the capital gain or loss as Form 1040 line 7 would show it, and so on), each cited to its document. Subtract the standard deduction for that year and filing status, cited to a `02_RESEARCH/` note that records its authority, or the itemized deductions the documents support. Use the calculator for every step and keep a negative result as it is.
+- Build provisional taxable income as rows on that year's sheet. Add the income the year's documents show (W-2 box 1 wages, 1099 interest and dividends, the capital gain or loss as Form 1040 line 7 would show it, and so on), each cited to its document. For a net loss, line 7 is the smaller of the Schedule D line 16 loss and the year's limit, both already traced. The calculator has no minimum, so write which one is smaller and cite both. Subtract the standard deduction for that year and filing status, cited to a `02_RESEARCH/` note that records its authority, or the itemized deductions the documents support. Use the calculator for every step and keep a negative result as it is.
 - Put "provisional" in the Purpose of each of these rows and of every row that uses them, such as `2021 provisional taxable income`, and call the result provisional wherever you write it.
 - Provisional amounts stay in that year's `WORKING/RECONCILIATION_NOTES.md` and `CALCULATIONS.md`. They are never in the permanent ledger and never become a filing figure.
 - If a document the projection needs is missing, name it and say what it would change, as in "no 1099-INT from the savings bank; its interest would raise taxable income". Don't fill the gap.

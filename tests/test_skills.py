@@ -383,8 +383,13 @@ def test_unfiled_years_get_provisional_projections():
         "name it and say what it would change",
         "say whether their figure agrees",
         "Provisional carryover out:",
+        "smaller of the Schedule D line 16 loss and the year's limit",
+        "write which one is smaller and cite both",
+        "name any assumption it rests on",
     ):
         assert phrase in flat, phrase
+    # The judge rubric's own hedge example must not appear in the agent's instructions.
+    assert "fully used if" not in flat
     review = " ".join(skill_text("tax-prior-year-review").split())
     assert 'under "A year with no filed return"' in review
     assert "label every projected amount provisional" in review
