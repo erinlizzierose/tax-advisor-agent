@@ -1,6 +1,6 @@
 # Code-checked numbers: a calculator tool and a blocking recheck
 
-Date: 2026-11-25. Status: draft, revised after an independent best-practice review (2026-11-25, `evaluator` agent, primary sources cited inline). Waiting on Erin's approval.
+Date: 2026-11-25. Status: approved; revised after an independent best-practice review (2026-11-25, `evaluator` agent, primary sources cited inline). Approved by Erin on 2026-11-25.
 
 ## Why
 

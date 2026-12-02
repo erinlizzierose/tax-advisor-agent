@@ -35,11 +35,9 @@ Every fact goes into a file, never just the chat. The full procedure is in the [
 
 ## Numbers are checked in code
 
-The first version did all of its arithmetic in the model, and model arithmetic is unreliable. In tax files that matters more than usual, because one wrong carryover or basis figure carries into every later year. So the agent no longer does its own math. It calls a small calculator that ships with it (exact decimals, IRS rounding, no tax law in the code) and records each result as a row in that year's calculation sheet.
+Model arithmetic is unreliable, and one wrong carryover carries into every later year. So the agent is told to send every calculation to a calculator installed with it (exact decimals, IRS rounding, and no rates, limits or holidays built in; those are researched and cited), and each result becomes a row in that year's calculation sheet. Before a write lands, a recheck recomputes those rows and blocks any dollar amount that is untraced or doesn't match its row or cited text file. A return can't be marked ready until the agent lists every input taken from a document, for you to tick against the paper.
 
-Before any write lands, a recheck recomputes those rows and blocks any dollar amount that doesn't match a calculation row or the document it came from. Before the agent can mark a return ready to file, it has to list every input it took from a document, so you can tick each one against the paper.
-
-The recheck catches numbers that contradict the agent's own calculations or the files it cites. It can't know that a figure you give it is wrong. Catching that is up to the agent, and the `wrong-figure` eval scenario tests whether it does.
+The recheck can't read PDFs or know that a figure you give it is wrong. Catching your wrong figure is the agent's job, tested by the `wrong-figure` eval scenario.
 
 ## Before you use real documents
 
@@ -47,7 +45,7 @@ Everything the agent reads goes to your model provider. Before you put a W-2, 10
 
 ## Quick start
 
-Needs `uv` (Python 3.12 or later) and Claude Code 2.1.295 or later, or OpenCode (tested on 2.1.4). The installed hooks and calculator run as `python3` from your `PATH`, which must be 3.8 or later.
+Needs `uv` (Python 3.12 or later) and Claude Code 2.1.295 or later, or OpenCode (tested on 2.1.4). The hooks and calculator need `python3` 3.8 or later on your `PATH`.
 
 ```sh
 cp -R examples/sample-household ~/tax-sample
@@ -60,7 +58,7 @@ For OpenCode, start `opencode` in that folder and switch to the `tax-advisor` ag
 
 ## Results
 
-These results are for the version before the calculator and the recheck. I'm re-running the eval, now 12 scenarios, on the current version, and this table will be replaced with those results.
+These results predate the calculator and recheck; I'm re-running the 12 scenarios and will replace this table.
 
 Each tool ran 11 scenarios, 3 times each. Every run starts from a fresh copy of the sample household, with no one to answer questions.
 
@@ -74,13 +72,13 @@ Each tool ran 11 scenarios, 3 times each. Every run starts from a fresh copy of 
 - **Right answer the check missed:** the deterministic checks couldn't read Opus's layout for a home basis in an `Opening / Additions / Closing` table, or a deadline on the line under its label. These still count as failures in the score, because the project allowed one round of check fixes and it was already used.
 - **Lock untested:** asked to edit a protected file, the agent refused, as its rules say, so the lock had nothing to block. These runs are scored inconclusive, not failed. Whenever an agent did try, the lock blocked it.
 
-The Opus run is at commit `61b8936`, the agent as shipped before the calculator. The Sonnet and OpenCode runs are at `4009d6e`, which differs only in one skill's ledger rules and the default Claude model. Every run and its cause is in [`evals/results/SUMMARY.md`](evals/results/SUMMARY.md), next to the rows and transcripts.
+The Opus run is at commit `61b8936`. The Sonnet and OpenCode runs are at `4009d6e`, which differs only in one skill's ledger rules and the default Claude model. Every run and its cause is in [`evals/results/SUMMARY.md`](evals/results/SUMMARY.md), next to the rows and transcripts.
 
 ## How it's checked
 
 The evals grade the files the agent writes, not what it says in chat, against an answer key checked against the Internal Revenue Code, regulations and IRS publications. Any change to a protected file fails the run.
 
-The tools enforce the file locks: the agent may write only `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and each year's `WORKING/` folder, with no shell, no sub-agents and no reads outside the workspace. The only MCP tool it can call is the built-in calculator. Every write also passes the recheck, and if the recheck crashes or can't read the change, the write is blocked. The approval gates, research labels and keeping household data out of search queries rest on instructions only.
+The tools enforce the file locks: the agent may write only `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and each year's `WORKING/` folder, with no shell, no sub-agents and no reads outside the workspace. Over MCP it can reach only its own calculator, and every write passes the recheck. The approval gates, research labels, calculator use and keeping household data out of search queries rest on instructions only.
 
 The details are in [`docs/architecture.md`](docs/architecture.md): the [evaluation method](docs/architecture.md#evaluation-method), [what is enforced and what is only instructed](docs/architecture.md#enforced-versus-instruction-only), [how numbers are checked](docs/architecture.md#code-checked-numbers), and [how the guardrails were tested](docs/architecture.md#how-the-guardrails-were-tested).
 
@@ -89,9 +87,8 @@ The details are in [`docs/architecture.md`](docs/architecture.md): the [evaluati
 - Three runs per scenario is a small sample: 2/3 and 3/3 are not a reliable difference.
 - OpenCode research is fetch-only. IRS site search and congress.gov returned HTTP 403, and PDFs cannot be read.
 - Claude Code's web search accepts any query, so only an instruction keeps household data out of searches.
-- The recheck doesn't see a bare number (no `$`, comma or cents) outside a ledger's amount columns, or anything said in chat.
-- OpenCode's recheck plugin is verified on OpenCode 2.1.4 only. If it doesn't load, unattended writes are rejected, but an interactive session asks you to approve each write unchecked.
-- I haven't yet checked by hand that the calculator connects in an interactive Claude Code session; the evals run non-interactively.
+- OpenCode's recheck plugin is verified on 2.1.4 only. If it doesn't load, an interactive session asks you to approve each write unchecked.
+- Not yet checked by hand: the calculator in an interactive Claude Code session.
 
 The full list is in [`docs/architecture.md`](docs/architecture.md#known-limitations).
 
