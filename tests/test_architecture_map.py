@@ -98,17 +98,20 @@ def test_architecture_states_exact_protected_path_boundary():
         assert phrase in text, phrase
 
 
-def test_architecture_states_mcp_denied_in_both_tools():
-    text = architecture_text()
+def test_architecture_states_only_taxcalc_mcp():
+    text = " ".join(architecture_text().split())
     for phrase in (
-        "MCP access is denied in both tools",
+        "only the taxcalc calculator",
+        "`mcp__.*` gate",
+        "enabledMcpjsonServers",
+        "codemode: false",
+        "edit rules are `ask`",
         "starts from deny-all",
-        "`<server>_<tool>`",
-        "`execute` (Code Mode)",
-        "`mcp__*` is denied in `settings.json`",
         "explicit `tools` allowlist",
     ):
         assert phrase in text, phrase
+    assert "MCP access is denied in both tools" not in text
+    assert "`mcp__*` is denied in `settings.json`" not in text
 
 
 def test_architecture_describes_the_write_allow_list():
