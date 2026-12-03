@@ -620,6 +620,34 @@ def test_citation_pass_including_dates(tmp_path):
     assert len(_check(tmp_path, {F1040: "Taxable income $50,000. Filed March 2, 2024\n"}, overlay)) == 1
 
 
+@pytest.mark.parametrize("shown", ["(5,000)", "($5,000)", "(5,000.00)"])
+def test_positive_citation_matches_loss_printed_in_parentheses(tmp_path, shown):
+    overlay = {"00_CONTROL/NOTES.md": "Carryover 5,000 [S: %s Schedule D line 14]\n" % F1040}
+    assert _check(tmp_path, {F1040: "Schedule D line 14 %s\n" % shown}, overlay) == []
+
+
+def test_calc_row_input_sourced_to_loss_printed_in_parentheses(tmp_path):
+    row = (
+        '| C-2024-01 | Opening | arithmetic | {"op":"add","operands":["5,000"]} | {"result":"5000"} '
+        "| operands[0]: [S: %s] | current |" % F1040
+    )
+    assert _check(tmp_path, {F1040: "Schedule D line 14 (5,000)\n"}, {SHEET_2024: _calc_sheet(row)}) == []
+
+
+@pytest.mark.parametrize("shown", ["-5,000", "\u22125,000", "(6,000)"])
+def test_positive_citation_still_blocks_other_source_tokens(tmp_path, shown):
+    overlay = {"00_CONTROL/NOTES.md": "Carryover 5,000 [S: %s]\n" % F1040}
+    problems = _check(tmp_path, {F1040: "Schedule D line 14 %s\n" % shown}, overlay)
+    assert len(problems) == 1 and "5,000 not found in " + F1040 in problems[0]
+
+
+def test_negative_citation_to_parenthesized_source_passes_and_other_magnitude_blocks(tmp_path):
+    overlay = {"00_CONTROL/NOTES.md": "Loss (5,000) [S: %s]\n" % F1040}
+    assert _check(tmp_path, {F1040: "Schedule D line 14 (5,000)\n"}, overlay) == []
+    problems = _check(tmp_path, {F1040: "Schedule D line 14 (6,000)\n"}, overlay)
+    assert len(problems) == 1 and "not found in " + F1040 in problems[0]
+
+
 def test_citation_non_text_source_existence_only(tmp_path):
     pdf = "03_TAX_YEARS/TY_2024/W2s/w2.pdf"
     (tmp_path / "03_TAX_YEARS/TY_2024/W2s").mkdir(parents=True)

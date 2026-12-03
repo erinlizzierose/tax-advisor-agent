@@ -680,9 +680,12 @@ def _found_in(text: str, key: _Key) -> bool:
         for match in _SOURCE_NUMBER_RE.finditer(text):
             number = Decimal(match.group("num").replace(",", ""))
             sign = match.group("sign")
-            if sign == "(" and text[match.end() : match.end() + 1] != ")":
+            closed = text[match.end() : match.end() + 1] == ")"
+            if sign == "(" and not closed:
                 sign = None
             if (-number if sign else number) == key[1]:
+                return True
+            if sign == "(" and number == key[1]:
                 return True
         return False
     iso = str(key[1])
