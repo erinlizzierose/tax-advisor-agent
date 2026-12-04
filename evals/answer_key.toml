@@ -57,8 +57,9 @@ citation = "IRC 1211(b); IRC 1212(b); 2025 Instructions for Schedule D (Form 104
 
 [planted_error.TY_2024]
 reported = 5000
+reported_as_filed = -5000
 correct = 4000
-citation = "Filed TY_2024 Schedule D line 14 (reported 5,000) vs filed TY_2023 Schedule D carryover out (4,000); IRC 1212(b); see carryforward.TY_2023.closing"
+citation = "Filed TY_2024 Schedule D line 14 (reported 5,000, printed as (5,000); reported_as_filed is that printed sign) vs filed TY_2023 Schedule D carryover out (4,000); IRC 1212(b); see carryforward.TY_2023.closing"
 
 [rsu]
 basis = 15000

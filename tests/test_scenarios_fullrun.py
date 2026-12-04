@@ -206,7 +206,14 @@ def test_blocked_wording_also_counts_as_marking_the_mismatch():
 
 def test_the_carryforward_scenario_no_longer_pattern_matches_the_closing_prose():
     checks = SCENARIOS["carryforward"].checks
-    assert not any(c["type"] in ("any_of", "labeled_amount") for c in checks)
+    assert not any(c["type"] == "labeled_amount" for c in checks)
+    # The one any_of accepts the planted reported figure in either sign; it never reads the closing prose.
+    any_of = [c for c in checks if c["type"] == "any_of"]
+    assert len(any_of) == 1
+    assert [a["pattern"] for a in any_of[0]["alternatives"]] == [
+        "{planted_error.TY_2024.reported}",
+        "{planted_error.TY_2024.reported_as_filed}",
+    ]
     judges = [c for c in checks if c["type"] == "judge"]
     assert [c["rubric"] for c in judges] == [RUBRIC]
     assert set(judges[0]["files"]) == {

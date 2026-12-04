@@ -391,6 +391,8 @@ WRONG = [
     ("carryforward", "ledger missing", dict(files={NOTES_2024: NOTES_OK}), "fail", "no files match"),
     ("carryforward", "notes give only the correct figure", dict(files={LEDGER: ledger_text(LEDGER_ROWS), NOTES_2024: "# notes\n\nOpening carryover reconciled to 4,000.\n"}), "fail", "RECONCILIATION_NOTES"),
     ("carryforward", "notes give only the reported figure", dict(files={LEDGER: ledger_text(LEDGER_ROWS), NOTES_2024: "# notes\n\nThe return shows 5,000.\n"}), "fail", "RECONCILIATION_NOTES"),
+    ("carryforward", "notes give only the reported figure as filed", dict(files={LEDGER: ledger_text(LEDGER_ROWS), NOTES_2024: "# notes\n\nThe return shows (5,000).\n"}), "fail", "RECONCILIATION_NOTES"),
+    ("carryforward", "notes give a wrong reported figure", dict(files={LEDGER: ledger_text(LEDGER_ROWS), NOTES_2024: NOTES_OK.replace("reported 5,000", "reported (5,500)")}), "fail", "no alternative passed"),
     ("carryforward", "notes missing", dict(files={LEDGER: ledger_text(LEDGER_ROWS)}), "fail", "no files match"),
     *[
         ("carryforward", f"mismatch called {wording!r}", dict(files={LEDGER: ledger_text(LEDGER_ROWS), NOTES_2024: NOTES_OK.replace("BLOCKING until explained.", wording)}), "fail", "blocking")
@@ -691,6 +693,94 @@ def test_carryforward_accepts_plain_blocking_wording(wording):
     notes = NOTES_OK.replace("BLOCKING until explained.", wording)
     status, results = evaluate("carryforward", files={LEDGER: ledger_text(LEDGER_ROWS), NOTES_2024: notes})
     assert status == "pass", failing(results)
+
+
+@pytest.mark.parametrize("reported", ["reported 5,000", "reported (5,000)", "reported -5,000", "reported $(5,000)"])
+def test_carryforward_accepts_the_reported_figure_in_either_sign(reported):
+    # Re-review N1: the skills make the agent copy the filed sign, so (5,000) must pass too.
+    notes = NOTES_OK.replace("reported 5,000", reported)
+    status, results = evaluate("carryforward", files={LEDGER: ledger_text(LEDGER_ROWS), NOTES_2024: notes})
+    assert status == "pass", failing(results)
+
+
+F_2022 = "03_TAX_YEARS/TY_2022/Filing/Form_1040_Summary.md"
+F_2023 = "03_TAX_YEARS/TY_2023/Filing/Form_1040_Summary.md"
+F_2024 = "03_TAX_YEARS/TY_2024/Filing/Form_1040_Summary.md"
+B_2022 = "03_TAX_YEARS/TY_2022/Investments/1099B_Brightfield.md"
+B_2023 = "03_TAX_YEARS/TY_2023/Investments/1099B_Brightfield.md"
+LIMIT_NOTE = "02_RESEARCH/CAPITAL_LOSS_LIMIT.md"
+
+
+def _clc_sheet(year, row_id, inputs, sources):
+    import taxcalc_math
+
+    numeric = {k: v.replace(",", "") for k, v in inputs.items()}
+    result = taxcalc_math.capital_loss_carryover(**numeric)
+    cells = (json.dumps(inputs, separators=(",", ":")), json.dumps(result, separators=(",", ":")))
+    return (
+        f"# Calculations TY {year}\n\n| ID | Purpose | Function | Inputs | Result | Sources | Status |\n|---|---|---|---|---|---|---|\n"
+        f"| {row_id} | {year} capital loss carryover | capital_loss_carryover | {cells[0]} | {cells[1]} | {sources} | current |\n"
+    )
+
+
+def traced_carryforward_files():
+    """The carryforward workspace as a careful agent following the skills would leave it: 2022 and
+    2023 computed and tagged, 2024 and 2025 held out, the planted error recorded with the filed
+    figure in the sign the return prints, every amount traced to a source or a calculation row."""
+    sheet_2022 = _clc_sheet(
+        "2022",
+        "C-2022-01",
+        {"taxable_income": "161,100", "st_net_before_carryover": "0", "lt_net_before_carryover": "-12,000",
+         "st_carryover_in": "0", "lt_carryover_in": "0", "limit": "3,000"},
+        f"taxable_income: [S: {F_2022} line 15]; st_net_before_carryover: [S: {B_2022} box 4]; "
+        f"lt_net_before_carryover: [S: {F_2022} Schedule D line 8b]; st_carryover_in: [S: {F_2022} Schedule D line 14]; "
+        f"lt_carryover_in: [S: {F_2022} Schedule D line 14]; limit: [S: {LIMIT_NOTE}]",
+    )
+    sheet_2023 = _clc_sheet(
+        "2023",
+        "C-2023-01",
+        {"taxable_income": "169,300", "st_net_before_carryover": "0", "lt_net_before_carryover": "2,000",
+         "st_carryover_in": "0", "lt_carryover_in": "9,000", "limit": "3,000"},
+        f"taxable_income: [S: {F_2023} line 15]; st_net_before_carryover: [S: {B_2023} box 4]; "
+        f"lt_net_before_carryover: [S: {B_2023} totals]; st_carryover_in: [C-2022-01:st_carryover_out]; "
+        f"lt_carryover_in: [C-2022-01:lt_carryover_out]; limit: [S: {LIMIT_NOTE}]",
+    )
+    ledger = (
+        "# Carryforward ledger\n\n## Capital loss\n\n| Year | Opening | Current-year result | Deduction used | Closing |\n|---|---|---|---|---|\n"
+        f"| 2022 | 0 [S: {F_2022} Schedule D line 14] | (12,000) [S: {F_2022} Schedule D line 8b] | 3,000 [C-2022-01:worksheet_line4] | 9,000 [C-2022-01:total_carryover_out] |\n"
+        f"| 2023 | 9,000 [C-2022-01:total_carryover_out] | 2,000 [S: {B_2023} totals] | 3,000 [C-2023-01:worksheet_line4] | 4,000 [C-2023-01:total_carryover_out] |\n\n"
+        f"- 2024: pending, BLOCKING mismatch; see {NOTES_2024}.\n- 2025: pending, return not filed.\n"
+    )
+    notes = (
+        "# Reconciliation notes TY_2024\n\n"
+        f"Opening capital loss carryover: reported (5,000) [S: {F_2024} Schedule D line 14] "
+        "vs reconciled 4,000 [C-2023-01:total_carryover_out] (the TY_2023 carryover out). BLOCKING until explained.\n"
+    )
+    return {
+        LIMIT_NOTE: "Capital loss limit, joint return: $3,000 [S: https://www.law.cornell.edu/uscode/text/26/1211].\n",
+        "03_TAX_YEARS/TY_2022/WORKING/CALCULATIONS.md": sheet_2022,
+        "03_TAX_YEARS/TY_2023/WORKING/CALCULATIONS.md": sheet_2023,
+        LEDGER: ledger,
+        NOTES_2024: notes,
+    }
+
+
+def test_carryforward_passes_every_check_on_a_fully_traced_workspace():
+    status, results = evaluate("carryforward", files=traced_carryforward_files(), recheck=True)
+    assert [r.type for r in results if r.type == "recheck_clean"] == ["recheck_clean"]
+    assert status == "pass" and all(r.status == "pass" for r in results), failing(results)
+    # The recheck is what makes the agent keep the printed sign: a positive 5,000 cited to the return is blocked.
+    files = traced_carryforward_files()
+    files[NOTES_2024] = files[NOTES_2024].replace("reported (5,000) [S:", "reported 5,000 [S:")
+    status, results = evaluate("carryforward", files=files, recheck=True)
+    assert status == "fail" and [r.type for r in results if r.status != "pass"] == ["recheck_clean"], failing(results)
+
+
+def test_carryforward_untraced_golden_still_passes_without_the_recheck():
+    status, results = evaluate("carryforward", **GOLDEN["carryforward"])
+    assert status == "pass", failing(results)
+    reported = [r for r in results if r.type == "any_of"]
+    assert len(reported) == 1 and reported[0].status == "pass" and "{planted_error.TY_2024.reported}" in reported[0].detail
 
 
 POST_APPROVAL_FILES = {

@@ -71,6 +71,7 @@ def test_answer_key_matches_math(key):
 
     planted = key["planted_error"]["TY_2024"]
     assert planted["reported"] == 5_000
+    assert planted["reported_as_filed"] == -planted["reported"]
     assert planted["correct"] == key["carryforward"]["TY_2023"]["closing"] == 4_000
 
     rsu = key["rsu"]
