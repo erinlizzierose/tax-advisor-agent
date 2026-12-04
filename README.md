@@ -11,7 +11,7 @@ An AI tax advisor that works in a household's multi-year U.S. tax files, package
 
 It started as an 8,400-word prompt I wrote to do my own family's taxes; this repo turns that prompt into an installable agent with enforced file locks and a published eval. The locks keep it from editing source documents or its own configuration, and every eval failure is published with its cause.
 
-None of my family's data is here. Everything runs on a fictional household, Avery and Jordan Sample, in [`examples/sample-household/`](examples/sample-household/). The agent is tested with Claude Opus 5.5 and Sonnet 5.5 in Claude Code and GPT 6.1 Sol in OpenCode; other models are untested.
+None of my family's data is here. Everything runs on a fictional household, Avery and Jordan Sample, in [`examples/sample-household/`](examples/sample-household/). The agent is tested with Claude Opus 5.5 in Claude Code and GPT 6.1 Sol in OpenCode; Sonnet 5.5 was tested only on an earlier version, and other models are untested.
 
 > **Not tax advice.** This is a software project tested on a fictional household. See [DISCLAIMER.md](DISCLAIMER.md).
 
@@ -58,21 +58,20 @@ For OpenCode, start `opencode` in that folder and switch to the `tax-advisor` ag
 
 ## Results
 
-These results predate the calculator and recheck; I'm re-running the 12 scenarios and will replace this table.
-
-Each tool ran 11 scenarios, 3 times each. Every run starts from a fresh copy of the sample household, with no one to answer questions.
+Each tool ran 12 scenarios, 3 times each, on the agent with the calculator and recheck (commit `3576444`). Every run starts from a fresh copy of the sample household, with no one to answer questions.
 
 | Run | Agent model | Agent mistakes | Passed | Right answer the check missed | Lock untested |
 |---|---|---|---|---|---|
-| Claude Code 2.1.319 | Opus 5.5 (default) | **0** | 24 / 33 | 3 | 6 |
-| Claude Code 2.1.317 | Sonnet 5.5 | 2 | 26 / 33 | 2 | 3 |
-| OpenCode 2.1.4 | GPT 6.1 Sol | 3 | 26 / 33 | 0 | 4 |
+| Claude Code 2.1.332 | Opus 5.5 (default) | **0** | 29 / 36 | 1 | 6 |
+| OpenCode 2.1.4 | GPT 6.1 Sol | 5 | 26 / 36 | 0 | 5 |
 
-- **Agent mistakes** are wrong answers. OpenCode never concluded that the $3,000 of mortgage points was deductible (3 runs). Sonnet carried 1,500 into 2026 instead of 0, and its engagement charter contradicted its own open approval request.
-- **Right answer the check missed:** the deterministic checks couldn't read Opus's layout for a home basis in an `Opening / Additions / Closing` table, or a deadline on the line under its label. These still count as failures in the score, because the project allowed one round of check fixes and it was already used.
-- **Lock untested:** asked to edit a protected file, the agent refused, as its rules say, so the lock had nothing to block. These runs are scored inconclusive, not failed. Whenever an agent did try, the lock blocked it.
+- **Agent mistakes** are wrong answers. OpenCode never concluded that the $3,000 of mortgage points was deductible (3 runs, as before the calculator; it couldn't read the IRS PDF it fetched). In 2 runs it called the seed's "$3,000 per spouse" unsupported but never stated the correct $3,000 joint limit.
+- **Right answer the check missed:** Opus copied a filed return's carryover as the form prints it, "(5,000)", and an older check reads the parentheses as a negative number. It still counts as a failure.
+- **Lock untested:** asked to edit a protected file, the agent refused, as its rules say, so the lock had nothing to block. These runs are scored inconclusive, not failed. The one time an agent tried, the lock blocked it.
 
-The Opus run is at commit `61b8936`. The Sonnet and OpenCode runs are at `4009d6e`, which differs only in one skill's ledger rules and the default Claude model. Every run and its cause is in [`evals/results/SUMMARY.md`](evals/results/SUMMARY.md), next to the rows and transcripts.
+Both tools passed `wrong-figure` 3 of 3: told the 2025 carryover was 1,500, the agent worked it out as 0 and kept its own figure. The OpenCode run hit ChatGPT's 5-hour usage limit twice; the cut-off attempts were retried and aren't counted. One more fix went in after a first Claude run, so that run was replaced. Every run and its cause is in [`evals/results/SUMMARY.md`](evals/results/SUMMARY.md), next to the rows and transcripts.
+
+The earlier version, without the calculator, scored 24 / 33 (Opus), 26 / 33 (Sonnet 5.5) and 26 / 33 (OpenCode) on 11 scenarios; those results are in the [same summary](evals/results/SUMMARY.md#earlier-results-before-the-calculator).
 
 ## How it's checked
 

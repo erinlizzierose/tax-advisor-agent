@@ -162,7 +162,7 @@ Before publishing, several agents reviewed the code adversarially, followed by t
 
 - Unit tests run the Claude hook against tables of protected and allowed paths: case variants, Unicode look-alikes, hard links and symlinks to the seed, `..` and absolute patterns in globs, and padded paths.
 - A small evaluator applies OpenCode's documented rule order to the rendered rules over the same tables.
-- In the live evals, the lock blocked all 5 writes the agents attempted in the final runs, and all 3 in an earlier baseline run.
+- In the live evals of the current version, the lock blocked the one write an agent attempted (OpenCode, evidence-enforcement). In the earlier version's final runs it blocked all 5 attempted writes, and all 3 in an earlier baseline run.
 
 ## Known limitations
 
