@@ -30,6 +30,7 @@ _AMOUNT_RE = re.compile(
 _MINUS_SIGNS = ("-", "\u2212")
 _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 PAYMENT_KINDS = ("withholding", "estimated", "other")
+DUE_DATE_PAYMENT_KINDS = ("withholding", "estimated")
 REVIEW_FLAGS = ("timely_mailing", "disaster_postponement", "disability")
 FILING_YEARS = 3
 PAYMENT_YEARS = 2
@@ -199,7 +200,8 @@ def capital_loss_carryover(
             line16 = line7 + line15
             # Schedule D line 21: allowed loss deduction, capped at the limit
             deduction = min(cap, -line16) if line16 < 0 else zero
-            # Worksheet line 1: taxable income (may be negative)
+            # Worksheet line 1: taxable income as figured on the return, may be negative; for 2017
+            # and earlier, Form 1040 line 41, before the exemption deduction (1212(b)(2)(B))
             # Worksheet line 2: the Schedule D line 21 deduction
             w2 = deduction
             # Worksheet line 3: taxable income plus the deduction, not below zero
@@ -307,6 +309,16 @@ def _anniversary(start: date, years: int) -> Optional[date]:
         raise CalcError("anniversary is out of the supported date range")
 
 
+def _next_business_day(day: date, holiday_dates: set) -> date:
+    # The day itself, or the next one that is not a weekend or a listed holiday (7503)
+    try:
+        while day.weekday() in (SATURDAY, SUNDAY) or day in holiday_dates:
+            day = day + timedelta(days=1)
+    except OverflowError:
+        raise CalcError("deadline is out of the supported date range")
+    return day
+
+
 def refund_deadline(
     filing_date: str,
     due_date: str,
@@ -335,7 +347,9 @@ def refund_deadline(
         paid = _named_date("payments[%d].date" % index, item["date"])
         if item["kind"] not in PAYMENT_KINDS:
             raise CalcError("payments[%d].kind must be one of: %s" % (index, ", ".join(PAYMENT_KINDS)))
-        deemed_payments.append(max(paid, due))
+        # Withholding and estimated tax are deemed paid on the due date whatever their own
+        # date (6513(b)(1), (b)(2)); any other payment made early is deemed paid then (6513(a))
+        deemed_payments.append(due if item["kind"] in DUE_DATE_PAYMENT_KINDS else max(paid, due))
 
     holiday_dates = set()
     for index, item in enumerate(_dict_items("holidays", holidays, {"date", "name"})):
@@ -353,8 +367,11 @@ def refund_deadline(
     # A return filed late without a covering extension: withholding and estimated tax are
     # deemed paid on the due date, which can fall outside the 6511(b)(2)(A) lookback of a
     # claim made by the 3-year date, so the refundable amount may be nil
-    # (Rev. Rul. 76-511, as described in Rev. Rul. 2003-41)
-    if filed > due and (extended is None or filed > extended):
+    # (Rev. Rul. 76-511, as described in Rev. Rul. 2003-41). A return filed on the 7503 day
+    # after the last day (due or extended) is timely, and the shift counts as an extension
+    # for 6511(b)(2)(A) (Rev. Rul. 2003-41, Situation 3)
+    last_day = due if extended is None else extended
+    if filed > last_day and filed != _next_business_day(last_day, holiday_dates):
         needs_review = True
     deemed_filing = max(filed, due)
     three_year = _anniversary(deemed_filing, FILING_YEARS)
@@ -367,15 +384,14 @@ def refund_deadline(
     unadjusted = None if None in candidates else max(candidates)
     if unadjusted is None:
         needs_review = True
+    # A claim after the 3-year date recovers only tax paid in the 2 years before it
+    # (6511(b)(2)(B)), so the 2-year date is never given as a final deadline
+    elif two_year is not None and two_year > three_year:
+        needs_review = True
 
     final = None
     if unadjusted is not None and not needs_review:
-        final = unadjusted
-        try:
-            while final.weekday() in (SATURDAY, SUNDAY) or final in holiday_dates:
-                final = final + timedelta(days=1)
-        except OverflowError:
-            raise CalcError("deadline is out of the supported date range")
+        final = _next_business_day(unadjusted, holiday_dates)
 
     def iso(value: Optional[date]) -> str:
         return value.isoformat() if value is not None else ""

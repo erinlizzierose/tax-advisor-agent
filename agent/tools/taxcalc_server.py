@@ -113,8 +113,11 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": _object(
             {
                 "taxable_income": _amount(
-                    "taxable income, Form 1040 line 15 (Capital Loss Carryover Worksheet line 1), "
-                    "after the capital loss deduction; may be negative"
+                    "Capital Loss Carryover Worksheet line 1: taxable income as figured on the return, "
+                    "as it would be if a negative amount were allowed; may be negative. "
+                    "For 2018 and later, the Form 1040 taxable income line (line 15 from 2020 on); "
+                    "for 2017 and earlier, Form 1040 line 41, before the personal exemption deduction "
+                    "(\u00a71212(b)(2)(B))"
                 ),
                 "st_net_before_carryover": _amount("net short-term gain or loss before any carryover; may be negative"),
                 "lt_net_before_carryover": _amount("net long-term gain or loss before any carryover; may be negative"),
@@ -144,9 +147,14 @@ TOOLS: List[Dict[str, Any]] = [
         "description": (
             "Refund claim deadline: the later of 3 years after the deemed filing date and 2 years after "
             "the latest deemed payment, moved to the next day that is not a weekend or a listed holiday. "
-            "Holidays are an input. Calendar-year individual returns only. Any flag, a 29 February date, "
-            "or a return filed after the due date without an extension covering the filing date gives "
-            "status needs_review and no final_deadline."
+            "Holidays are an input. Calendar-year individual returns only. Withholding and estimated tax "
+            "are deemed paid on due_date whatever their own date; another payment made before due_date "
+            "is deemed paid on due_date. A return filed on the \u00a77503 day (the first day after the due "
+            "or extended date that is not a weekend or listed holiday, when that date is one) is timely. "
+            "Status needs_review with no final_deadline comes from: any flag; a 29 February date; a return "
+            "filed after the due date that neither an extension nor the \u00a77503 day covers; or a "
+            "two_year_date later than three_year_date, because a claim after the 3-year date recovers only "
+            "tax paid in the 2 years before it (\u00a76511(b)(2)(B))."
         ),
         "inputSchema": _object(
             {
@@ -165,13 +173,19 @@ TOOLS: List[Dict[str, Any]] = [
                     "items": _object(
                         {
                             "date": _string("the payment date. " + _DATE_NOTE),
-                            "kind": _string("the kind of payment", enum=list(taxcalc_math.PAYMENT_KINDS)),
+                            "kind": _string(
+                                "the kind of payment: withholding, estimated tax, or other (such as a payment "
+                                "with an extension or a balance due)",
+                                enum=list(taxcalc_math.PAYMENT_KINDS),
+                            ),
                         }
                     ),
                 },
                 "holidays": {
                     "type": "array",
-                    "description": "legal holidays that can move the final day; use [] for none",
+                    "description": (
+                        "legal holidays that can move the final day or the \u00a77503 filing day; use [] for none"
+                    ),
                     "items": _object(
                         {
                             "date": _string("the holiday date. " + _DATE_NOTE),

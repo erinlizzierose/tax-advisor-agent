@@ -532,13 +532,103 @@ def test_deadline_early_return_6513a():
     assert result["status"] == "computed"
 
 
-def test_deadline_two_year_rule_wins():
+@pytest.mark.parametrize("kind", ["estimated", "withholding"])
+def test_deadline_estimated_and_withholding_are_deemed_paid_on_the_due_date(kind):
+    # Final review 2 C1: 6513(b)(1) and (b)(2) deem withholding and estimated tax paid on
+    # the due date whatever their own date
+    result = _deadline("2023-03-01", "2023-04-15", [{"date": "2025-06-02", "kind": kind}])
+    assert result == {
+        "deemed_filing_date": "2023-04-15",
+        "three_year_date": "2026-04-15",
+        "latest_deemed_payment": "2023-04-15",
+        "two_year_date": "2025-04-15",
+        "unadjusted_deadline": "2026-04-15",
+        "final_deadline": "2026-04-15",
+        "status": "computed",
+    }
+
+
+def test_deadline_early_withholding_is_deemed_paid_on_the_due_date():
+    result = _deadline("2018-03-01", "2018-04-15", [{"date": "2018-11-23", "kind": "withholding"}])
+    assert result["latest_deemed_payment"] == "2018-04-15"
+    assert result["unadjusted_deadline"] == "2021-04-15"
+    assert result["status"] == "computed"
+
+
+def test_deadline_other_payment_keeps_its_own_later_date():
+    result = _deadline("2023-03-01", "2023-04-15", [{"date": "2023-09-01", "kind": "other"}])
+    assert result["latest_deemed_payment"] == "2023-09-01"
+    assert result["two_year_date"] == "2025-09-01"
+    assert result["unadjusted_deadline"] == "2026-04-15"
+    assert result["status"] == "computed"
+    early = _deadline("2023-03-01", "2023-04-15", [{"date": "2023-01-10", "kind": "other"}])
+    assert early["latest_deemed_payment"] == "2023-04-15"
+
+
+def test_deadline_two_year_rule_needs_review():
+    # Final review 2 I1: a claim after the 3-year date recovers only tax paid in the 2 years
+    # before it (6511(b)(2)(B)), so the 2-year date never comes back as a final deadline
+    result = _deadline("2023-03-01", "2023-04-15", [{"date": "2025-06-02", "kind": "other"}])
+    assert result == {
+        "deemed_filing_date": "2023-04-15",
+        "three_year_date": "2026-04-15",
+        "latest_deemed_payment": "2025-06-02",
+        "two_year_date": "2027-06-02",
+        "unadjusted_deadline": "2027-06-02",
+        "final_deadline": "",
+        "status": "needs_review",
+    }
+
+
+def test_deadline_two_year_date_equal_to_three_year_date_is_computed():
+    result = _deadline("2023-03-01", "2023-04-15", [{"date": "2024-04-15", "kind": "other"}])
+    assert result["two_year_date"] == "2026-04-15"
+    assert result["status"] == "computed"
+    assert result["final_deadline"] == "2026-04-15"
+
+
+def test_deadline_filed_on_the_7503_day_is_timely():
+    # Final review 2 C-I2: April 15, 2023 was a Saturday and April 17 a listed holiday, so a
+    # return filed on April 18 is timely (7503). Rev. Rul. 2003-41 Situation 3 runs the 3-year
+    # period from that actual filing date and counts the shift as an extension for 6511(b)(2)(A)
+    holidays = [{"date": "2023-04-17", "name": "Emancipation Day observed"}]
     result = _deadline(
-        "2023-03-01", "2023-04-15", [{"date": "2025-06-02", "kind": "estimated"}]
+        "2023-04-18", "2023-04-15", [{"date": "2023-01-15", "kind": "withholding"}], holidays
     )
-    assert result["two_year_date"] == "2027-06-02"
-    assert result["unadjusted_deadline"] == "2027-06-02"
-    assert result["final_deadline"] == "2027-06-02"
+    assert result == {
+        "deemed_filing_date": "2023-04-18",
+        "three_year_date": "2026-04-18",
+        "latest_deemed_payment": "2023-04-15",
+        "two_year_date": "2025-04-15",
+        "unadjusted_deadline": "2026-04-18",
+        "final_deadline": "2026-04-20",
+        "status": "computed",
+    }
+
+
+def test_deadline_7503_day_depends_on_the_listed_holidays():
+    # Without the holiday the 7503 day is Monday April 17, so April 18 is late
+    late = _deadline("2023-04-18", "2023-04-15")
+    assert late["status"] == "needs_review"
+    assert late["final_deadline"] == ""
+    on_time = _deadline("2023-04-17", "2023-04-15")
+    assert on_time["status"] == "computed"
+    assert on_time["deemed_filing_date"] == "2023-04-17"
+
+
+def test_deadline_filed_on_a_weekend_before_the_7503_day_needs_review():
+    # 7503 makes timely only an act performed on the next day that is not a weekend or holiday
+    result = _deadline("2023-04-16", "2023-04-15")
+    assert result["status"] == "needs_review"
+    assert result["final_deadline"] == ""
+
+
+def test_deadline_filed_on_the_7503_day_after_an_extended_date():
+    # The extended due date October 15, 2022 was a Saturday; filed Monday October 17
+    result = _deadline("2022-10-17", "2022-04-15", extended="2022-10-15")
+    assert result["status"] == "computed"
+    assert result["deemed_filing_date"] == "2022-10-17"
+    assert result["final_deadline"] == "2025-10-17"
 
 
 def test_deadline_latest_payment_is_used():

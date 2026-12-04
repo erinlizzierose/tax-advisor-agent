@@ -111,10 +111,20 @@ def test_tool_schemas_are_strict_and_string_typed():
     assert due_note in refund["properties"]["due_date"]["description"]
     assert "April 15" in refund["properties"]["due_date"]["description"]
     assert '""' in refund["properties"]["extended_due_date"]["description"]
+    refund_text = tools["refund_deadline"]["description"]
+    assert "Withholding and estimated tax are deemed paid on due_date whatever their own date" in refund_text
+    assert "filed on the \u00a77503 day" in refund_text
+    assert "two_year_date later than three_year_date" in refund_text
+    assert "\u00a76511(b)(2)(B)" in refund_text
     income = clc["properties"]["taxable_income"]["description"]
+    # Final review 2 I2: before 2018, worksheet line 1 is Form 1040 line 41, figured before
+    # the personal exemption deduction (1212(b)(2)(B)), not taxable income
     assert income.startswith(
-        "taxable income, Form 1040 line 15 (Capital Loss Carryover Worksheet line 1), "
-        "after the capital loss deduction; may be negative"
+        "Capital Loss Carryover Worksheet line 1: taxable income as figured on the return, "
+        "as it would be if a negative amount were allowed; may be negative. "
+        "For 2018 and later, the Form 1040 taxable income line (line 15 from 2020 on); "
+        "for 2017 and earlier, Form 1040 line 41, before the personal exemption deduction "
+        "(\u00a71212(b)(2)(B))"
     )
     assert "before the capital loss deduction" not in income
     assert "worksheet_line4" in tools["capital_loss_carryover"]["description"]
