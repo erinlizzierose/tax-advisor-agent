@@ -21,6 +21,8 @@ Handing computation to deterministic code is the standard published remedy for L
 
 Revised 2026-12-01, after the final review: the recheck blocks only numbers that contradict the agent's own calculation rows or the files it cites. Catching a wrong figure the user supplies is the agent's judgment, aided by the calculator, and the eval measures that judgment. The readiness list has three sections: document-cited inputs, values the user stated with no document, and law and research figures.
 
+Note added 2026-12-03: as built, the modules are `taxcalc_math.py`, `taxcalc_server.py` and `taxcalc_recheck.py`, installed under `.tax-advisor/` (protected by the write allow-list), and hook precedence was later checked against the Claude Code docs. `docs/architecture.md` describes the built system, including the rules added after the second review.
+
 ## Non-goals
 
 - Checking inputs against the documents. A misread W-2 box or the wrong year's limit computes "correctly" and is still wrong. Goal 4's input list is the guard against that.
@@ -144,7 +146,7 @@ Throwaway tests used the real `tax-advisor` agent, set up the way the eval harne
      - the agent's startup protocol always reads workspace files before any calculation;
      - the agent rule says "if the calculator is not available, do not compute; do a non-numeric step and check again";
      - the recheck blocks wrong numbers regardless.
-   - **Test:** an eval check that the calculator is called for every calculation row.
+   - **Test:** an eval check that the calculator is called for every calculation row. As built, the check is weaker: each scenario that involves calculations needs at least one completed calculator call (see `evals/results/SUMMARY.md`).
 6. **Not yet checked by hand (as of 2026-12-01):** whether `taxcalc` loads in an interactive Claude Code session after the workspace trust prompt. The manual check (`/mcp` shows `taxcalc` connected, and the calculator adds 1500.25 and 0.75 to `1501.00`) is still pending.
 7. **Side finding: the harness isolation holds.** Hand-built test environments that kept `OPENCODE_CONFIG` loaded OpenChamber's plugins. The eval harness already strips that variable, and a rerun without it confirmed those plugins don't load. Evals were not affected.
 

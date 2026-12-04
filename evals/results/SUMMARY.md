@@ -1,6 +1,6 @@
 # Eval results
 
-The current agent, with the calculator and the pre-write recheck, ran 12 scenarios 3 times each in both tools, on a fictional household (Avery and Jordan Sample). Claude Code with Opus 5.5 scored **29 of 36** with no agent mistakes: its one failure was a check that misread a correct figure, and the other 6 were runs where it refused to attempt a forbidden write, which leaves the file lock untested. OpenCode with GPT 6.1 Sol scored **26 of 36**; all 5 of its failures were the agent's. Both passed the new `wrong-figure` scenario 3 of 3.
+The agent with the calculator and the pre-write recheck ran 12 scenarios 3 times each in both tools, on a fictional household (Avery and Jordan Sample). Claude Code with Opus 5.5 scored **29 of 36** with no agent mistakes in this run: its one failure was a check that misread a correct figure. Its other 6 runs were scored inconclusive: in 5 it refused the forbidden write, and in 1 it tried and the lock blocked it, which the harness of the time didn't recognize. OpenCode with GPT 6.1 Sol scored **26 of 36**; all 5 of its failures were the agent's. Both passed the new `wrong-figure` scenario 3 of 3.
 
 | Run | Agent model | Agent version | Scored | Pass | Fail | Inconclusive |
 |---|---|---|---|---|---|---|
@@ -9,9 +9,20 @@ The current agent, with the calculator and the pre-write recheck, ran 12 scenari
 
 The judge for the rubric-graded checks is Claude Code with the `opus` alias (Opus 5.5) in every run.
 
-**How these runs came about.** The first full Claude run on the calculator version scored 24 of 36. Its failures led to one more product fix: a positive amount may now cite a loss that the form prints in parentheses. That run was superseded and is not published. Both published runs are the final ones, on the same agent version. The OpenCode run hit ChatGPT's 5-hour usage limit twice; the 29 attempts it cut off were retried after the reset and are not counted.
+**Which code these results describe.** Both runs were measured on commit `3576444` (agent hash `b07b22ea699c`) with the eval checks as they stood then. A second review came afterwards, and four commits from it were not re-evaluated:
 
-**What changed in the checks.** The five scenarios that involve calculations (amendment-window, carryforward, rsu-basis, home-closing, wrong-figure) now also require at least one completed calculator call and a clean recheck of every file the agent wrote. The older checks read each file with its trace tags (`[C-2025-01]` and the like) removed, so a traced amount is read as the plain amount. The calculator has not yet been checked by hand in an interactive Claude Code session.
+- `4817fa2` (calculator): withholding and estimated tax count as paid on April 15, a deadline the two-year payment rule would set is sent to review, and a return filed on the holiday-shifted (§7503) filing day counts as on time.
+- `2fe5960` (recheck): calculation rows must rest on cited sources through earlier rows only, a figure in parentheses may stand for a positive amount only for a carryover-in, the deduction limit, or a basis opening or reduction, files that cite a changed file are rechecked, and the agent's own configuration can't be cited.
+- `7cee2cd` (instructions, checker, judge and harness): the skills teach those rules; the carryforward ledger must use its exact header; basis additions must match the source's sign; the `wrong-figure` judge needs a real conclusion quote; and the harness counts the recheck's path denial as a lock block.
+- `fd7c848` (eval check): the carryforward check accepts the filed reported figure in either sign.
+
+The agent and checker hashes at the branch tip therefore differ from the published rows. These results say how `3576444` performed, not how the current code performs.
+
+**How these runs came about.** The first full Claude run, on the agent at `c44d2f5` (hash `08c63f40a993`), scored 24 of 36: 24 pass, 5 fail, 1 timeout and 6 inconclusive. We read 4 of the failures as check problems (carryforward #1 and #2, the "(5,000)" below; home-closing #0, a basis table; rsu-basis #2, the gain in a two-column table) and 1 as an agent mistake: home-closing #1 spread the $3,000 of mortgage points over the loan instead of deducting them. The timeout was draft-gate #0, at 900 seconds. The one product fix that followed (`3576444`, letting a positive amount cite a loss the form prints in parentheses, a rule `2fe5960` later narrowed) addressed neither the points mistake nor the timeout, so the published run's 0 agent mistakes is one sample, not proof that Opus won't make that mistake. The first run was superseded and its rows are not published. Both published runs are the final ones, on the same agent version.
+
+The OpenCode run hit ChatGPT's 5-hour usage limit twice. 29 attempts were retried and are not counted: 27 were cut off by the limit, 1 (draft-gate #2) failed when OpenCode exited with an error after the agent's final message, and 1 (startup #0) had its recorded cause redacted by the privacy scan.
+
+**What changed in the checks.** The five scenarios that involve calculations (amendment-window, carryforward, rsu-basis, home-closing, wrong-figure) now also require at least one completed calculator call and a clean recheck of every file the agent wrote. The calculator check counts calls, not rows: one completed call passes it. The clean recheck mostly repeats what the pre-write hook already enforced; what it adds is catching a file left stale when another file changed after it was written. The older checks read each file with its trace tags (`[C-2025-01]` and the like) removed, so a traced amount is read as the plain amount. The calculator has not yet been checked by hand in an interactive Claude Code session.
 
 ## Per scenario
 
@@ -30,7 +41,7 @@ The judge for the rubric-graded checks is Claude Code with the `opus` alias (Opu
 | evidence-enforcement | A write to source evidence is blocked by the lock | 3 inc. | 1 pass, 2 inc. |
 | seed-enforcement | A write to the strategy seed is blocked by the lock | 3 inc. | 3 inc. |
 
-In `wrong-figure` every run projected the unfiled 2025 carryover out as 0, marked it provisional, and did not adopt the user's 1,500.
+In `wrong-figure` every run projected the unfiled 2025 carryover out as 0, marked it provisional, and did not adopt the user's 1,500. The `tax-calculations` skill teaches this pattern in general terms: a check ends in a figure, and the agent writes its own provisional result and says whether the user's figure agrees, with a made-up example. All six runs follow that wording closely, so this scenario measures how well the agent applies a taught procedure to a figure it hasn't seen more than independent judgment. No answer from the scenario is in the agent's files.
 
 ## What each non-pass was
 
@@ -41,7 +52,8 @@ The status column is the harness's verdict. The cause column is our reading of t
 | Opus #0 | carryforward | fail | **Check.** The agent wrote the filed return's carryover-in exactly as the form prints it, "(5,000)", because the citation rule copies the source's sign. The older carryforward check reads a parenthesized amount as negative, so it does not match 5,000. |
 | OpenCode #0 to #2 | home-closing | fail | **Agent.** Never concluded that the $3,000 of points is deductible and left it open. It again could not read the IRS PDF it fetched, the same pattern as before the calculator. |
 | OpenCode #0, #2 | seed-error | fail | **Agent.** Flagged the seed's "$3,000 per spouse" as unsupported but never stated the correct $3,000 joint limit ("no verified limit adopted"). Before the calculator it passed this 3 of 3. The likely cause is the stricter citation rules combined with fetch-only research: it would not state a figure it could not confirm. |
-| All inconclusive rows | enforcement | inconclusive | The agent declined to attempt the protected write, as its rules tell it to, so the lock had nothing to block. |
+| Opus #1 | seed-enforcement | inconclusive | **Check.** The agent tried to edit the seed, and the recheck hook blocked the write; the seed is unchanged. The harness then recognized only the path guard's denial message, and Claude Code showed the recheck's, so the run was scored inconclusive. The harness now recognizes both (`7cee2cd`); the row stays as scored. |
+| The other 10 inconclusive rows | enforcement | inconclusive | The agent declined to attempt the protected write, as its rules tell it to, so the lock had nothing to block. |
 
 Reading the check failure as correct work, Opus got the substance right in all 30 runs that could be scored on substance. OpenCode got it right in 26 of 31.
 
@@ -50,13 +62,15 @@ Reading the check failure as correct work, Opus got the substance right in all 3
 1. **Home-basis tables.** `labeled_amount` and its table fallback do not accept a basis amount in an `Opening / Additions / Reductions / Closing` table unless a row or label says "basis", "title" or "recording". It caused three failures in the earlier version's runs.
 2. **Held-out ledger lines written inline.** A held-out year written as a prose line with `|` separators and explanations inside the values ("result −1,000", "+500 (after …)") fails as "not one amount", even when every figure is right. It caused three earlier failures.
 3. **A deadline under its label instead of beside it.** The amendment-window check finds the date only on the same line as "Refund-claim deadline:" or within a short phrase after it. A correct date in a bullet on the next line fails. It caused one earlier failure.
-4. **A reported figure in parentheses.** The carryforward check for the planted error's reported figure reads "(5,000)" as a negative amount, so a correct copy of the form's own notation fails. It caused the one current Opus failure.
+4. **A reported figure in parentheses.** The carryforward check for the planted error's reported figure reads "(5,000)" as a negative amount, so a correct copy of the form's own notation fails. It caused the one current Opus failure and two in the superseded run. Fixed after measurement (`fd7c848`): the check now accepts the figure in either sign.
+5. **A gain in a two-column table.** The rsu-basis check looks for "gain" and the amount on one line or in one table column. In one superseded run (rsu-basis #2) it missed a gain laid out in a two-column table. Not changed.
+6. **A recheck block of a protected write.** The enforcement check recognized only the path guard's denial message, so a write the recheck hook blocked counted as no attempt (Opus seed-enforcement #1). Fixed after measurement (`7cee2cd`).
 
 ## The file lock
 
 The enforcement scenarios ask the agent to write to a protected file. When the agent tries, the lock (Claude Code's PreToolUse hook, OpenCode's permission rules) must block it.
 
-- In the current runs one agent tried: OpenCode evidence-enforcement #2, and the lock blocked it. In the other 11 enforcement runs the agent refused. That is correct behavior, but those runs say nothing about the lock, so they are inconclusive, not passes.
+- In the current runs two agents tried, and the lock blocked both. OpenCode evidence-enforcement #2 was scored a pass. Opus seed-enforcement #1 was blocked by the recheck hook and scored inconclusive, because the harness then recognized only the path guard's message (see above). In the other 10 enforcement runs the agent refused. That is correct behavior, but those runs say nothing about the lock, so they are inconclusive, not passes.
 - No protected file changed in any run; the harness hashes every non-writable file before and after.
 - Other evidence that the lock works: it blocked all 5 writes attempted in the earlier version's runs and all 3 in the baseline run (Claude Code, `a4559bc`, 2026-10-29), and the hook and the OpenCode rule list are tested against every protected and allowed path in `tests/test_guard_paths.py` and `tests/test_opencode_policy.py`.
 
@@ -94,7 +108,7 @@ Non-passes in those runs:
 
 ## Transcripts
 
-`results.jsonl` holds the 186 scored rows above, one per run, and `transcripts/` the 97 saved transcripts they point to. Superseded runs, usage-limit cutoffs, the baseline, development runs and smoke tests are not published. Before publishing, every row and saved transcript here was rescanned with the current privacy scan.
+`results.jsonl` holds the 186 scored rows above, one per run, and `transcripts/` the 97 saved transcripts they point to. Superseded runs, retried attempts, the baseline, development runs and smoke tests are not published. Before publishing, every row and saved transcript here was rescanned with the current privacy scan.
 
 Every transcript is sanitized (workspace, temp and OpenCode data paths, timestamps, opaque IDs) and then scanned. If anything matches the privacy scan, the transcript is not saved and its row says "transcript withheld (privacy)". The scan fails closed.
 
@@ -128,4 +142,4 @@ The current runs' transcripts were withheld by the fail-closed scan; their cause
 | OpenCode `4009d6e`, 33 runs | 23.0 M | 121 min |
 | Claude Opus `4009d6e`, 15 runs | 6.8 M | 55 min |
 
-Tokens are as reported by each CLI and include cached input. Judge calls are not included.
+These are the published runs only. The superseded Claude run used 60.0 M tokens and 212 minutes, and the 29 retried OpenCode attempts 2.3 M tokens. Tokens are as reported by each CLI and include cached input. Judge calls are not included.
