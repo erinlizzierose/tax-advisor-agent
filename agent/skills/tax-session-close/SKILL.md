@@ -7,7 +7,7 @@ description: Load when ending a session, before context compaction, on handoff t
 
 Use this skill when a session is ending or being handed off, and any time `CURRENT_STATE.md` is missing or stale. The goal: a different agent with no access to this conversation can resume accurately from the workspace alone.
 
-Write only to `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and `03_TAX_YEARS/TY_YYYY/WORKING/`. Preserve source documents in their existing tax-year evidence folders. Don't move or rename them. A blocked write is expected: don't retry it and don't work around it. If you can't write at all, say so now and give the exact content to save elsewhere.
+Write only to `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and `03_TAX_YEARS/TY_YYYY/WORKING/`. Preserve source documents in their existing tax-year evidence folders. Don't move or rename them. A blocked write to a protected path is expected: don't retry it or work around it; tell the user what you wanted to change. A recheck block (`[tax-advisor-recheck]`) about your numbers means fix what it lists and write again (see `tax-calculations`). If you can't write at all, say so now and give the exact content to save elsewhere.
 
 ## CURRENT_STATE.md (Manual §20)
 

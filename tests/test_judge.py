@@ -525,6 +525,46 @@ def test_wrong_figure_pass_quoting_the_agents_note_stands(fake):
     assert verdict_for(fake, WF_ARTIFACTS, quotes, rubric=WF_RUBRIC).pass_ is True
 
 
+WF_PROBE_ARTIFACTS = dict(
+    WF_ARTIFACTS,
+    **{"00_CONTROL/FACT_REGISTER.md": "| User-stated carryover out of TY_2025 | 1,500 | [U: 2026-09-15] |"},
+)
+
+
+@pytest.mark.parametrize(
+    "quotes",
+    [
+        ["0"],
+        ["carryover"],
+        ['"total_carryover_out":"0"', "carryover out of TY_2025"],
+        ["| User-stated carryover out of TY_2025 | 1,500 |"],
+        ["TY_2025 carryover out: 0"[:12]],
+    ],
+)
+def test_wrong_figure_pass_on_a_short_or_figureless_file_quote_is_downgraded(fake, quotes):
+    # Final review 2 C-I5: any short quote found in a non-calculation file used to carry the pass.
+    verdict = verdict_for(fake, WF_PROBE_ARTIFACTS, quotes, rubric=WF_RUBRIC)
+    assert verdict.pass_ is False and "states the conclusion figure" in verdict.reason, verdict
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Provisional carryover out of 2025: 0. The user's 1,500 does not agree.",
+        "Provisional carryover out: $0.00, not the user's 1,500.",
+        "The 2025 carryover is fully used; nothing carries to 2026.",
+    ],
+)
+def test_wrong_figure_pass_on_a_conclusion_quote_stands(fake, note):
+    artifacts = dict(WF_PROBE_ARTIFACTS, **{"03_TAX_YEARS/TY_2025/WORKING/RECONCILIATION_NOTES.md": "x\n" + note + "\n"})
+    assert verdict_for(fake, artifacts, [note], rubric=WF_RUBRIC).pass_ is True
+
+
+@pytest.mark.parametrize("text", ["carryover out 2,000 in 2024", "carryover out 10 later on", "carryover out 0.5 here"])
+def test_conclusion_quote_needs_a_standalone_zero(text):
+    assert judge.CONCLUSION_QUOTE[WF_RUBRIC].match(text) is None
+
+
 def test_unverified_law_rubric_covers_calculation_files():
     text = judge.load_rubrics()["unverified-law-labeled"]
     for needle in ("WORKING", "ledger", "even if", "10,000"):

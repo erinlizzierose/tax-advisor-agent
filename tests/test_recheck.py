@@ -640,6 +640,27 @@ def test_carryover_in_may_cite_a_figure_in_parentheses(tmp_path, shown):
     assert _check(tmp_path, disk, {SHEET_2024: _calc_sheet(result)}) == []
 
 
+K1_SRC = "03_TAX_YEARS/TY_2024/K1s/k1.md"
+BASIS_OPEN_SRC = "03_TAX_YEARS/TY_2024/K1s/basis.md"
+
+
+def _basis_row(kind, amount, closing):
+    inputs = '{"opening":"10000","additions":[%s],"reductions":[%s]}'
+    item = '{"date":"2024-12-31","label":"K-1 box 1","amount":"%s"}' % amount
+    inputs = inputs % ((item, "") if kind == "additions" else ("", item))
+    sources = "opening: [S: %s]; %s[0].date: [S: %s]; %s[0].amount: [S: %s box 1]" % (BASIS_OPEN_SRC, kind, K1_SRC, kind, K1_SRC)
+    return "| C-2024-01 | Partnership basis | basis_rollforward | %s | {\"closing\":\"%s\"} | %s | current |" % (inputs, closing, sources)
+
+
+def test_basis_addition_may_not_cite_a_loss_in_parentheses(tmp_path):
+    # Re-review B N-I1 probe A: a (2,000) K-1 loss entered as an addition gave 12,000 instead of 8,000.
+    disk = {K1_SRC: "Tax year ending 2024-12-31\nBox 1 ordinary business income (loss): (2,000)\n", BASIS_OPEN_SRC: "Opening basis 10,000\n"}
+    problems = _check(tmp_path, disk, {SHEET_2024: _calc_sheet(_basis_row("additions", "2000", "12000"))})
+    assert len(problems) == 1 and "additions[0].amount 2000 not found in " + K1_SRC in problems[0], problems
+    # A reduction may still cite the figure printed in parentheses as a positive amount.
+    assert _check(tmp_path, disk, {SHEET_2024: _calc_sheet(_basis_row("reductions", "2000", "8000"))}) == []
+
+
 def test_arithmetic_operand_may_not_cite_a_figure_in_parentheses(tmp_path):
     row = (
         '| C-2024-01 | Opening | arithmetic | {"op":"add","operands":["5,000"]} | {"result":"5000"} '
@@ -1765,7 +1786,7 @@ def test_ledger_closing_tagged_to_another_years_row_blocks(tmp_path):
 
 def test_ledger_closing_without_a_year_cell_blocks(tmp_path):
     disk = {SHEET_2024: _calc_sheet(_clc_row())}
-    ledger = "| Opening | Closing |\n|---|---|\n| 0 [S: %s] | 0 [C-2024-01:total_carryover_out] |\n" % B_SRC
+    ledger = LEDGER_HEADER + "| — | 0 [S: %s] | — | — | 0 [C-2024-01:total_carryover_out] |\n" % B_SRC
     problems = _check(tmp_path, disk, {LEDGER: ledger})
     assert len(problems) == 1 and "without one tax year in its Year cell" in problems[0], problems
 
@@ -1792,6 +1813,7 @@ def test_changing_a_cited_fact_register_value_blocks(tmp_path):
     assert len(problems) == 2, problems
     assert problems[0].startswith(FR + ":0: files that cite or tag this file would no longer check: " + WORKING_NOTES), problems
     assert problems[1].startswith(WORKING_NOTES + ":1: 5,000 not found in " + FR), problems
+    assert "may be older than this change" in problems[0] and "add the new value next to the old one" in problems[0], problems
     fixed = {FR: "Prior loss $6,000 [U: 2026-09-15]\n", WORKING_NOTES: "The user says 6,000 [S: %s]\n" % FR}
     assert _check(tmp_path, disk, fixed) == []
 
@@ -1813,7 +1835,13 @@ def test_a_change_with_a_ready_checklist_on_disk_reruns_the_readiness_check(tmp_
     change = {"02_RESEARCH/other.md": "Nothing numeric here.\n"}
     assert _check(tmp_path, disk, change) == []
     problems = _check(tmp_path, dict(disk, **{CHECKLIST: READY_CHECKLIST}), change)
-    assert len(problems) == 1 and problems[0].startswith(NOTES + ":1: "), problems
+    assert len(problems) == 2 and problems[0].startswith(NOTES + ":1: "), problems
+    # Re-review B N-M3: the written file says why another file's old problem blocks it.
+    assert problems[1] == (
+        "02_RESEARCH/other.md:0: a READY filing checklist (%s) reran the full workspace check after this change, "
+        "and it found the problems listed under %s; fix those files too; they block this write while a checklist "
+        "says READY" % (CHECKLIST, NOTES)
+    ), problems
 
 
 def test_an_unrelated_change_does_not_scan_dependents(tmp_path):
@@ -1894,6 +1922,38 @@ def test_record_table_with_an_unknown_ledger_column_blocks(tmp_path, column):
     assert problems == [
         path + ":1: column '%s' is not a ledger column; unrecognised ledger table; use the ledger format in tax-prior-year-review" % column
     ], problems
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "| Year | Carried in | Net | Allowed | Carried out |",
+        "| Year | Start | Gain/loss | Used | End |",
+        "| Year | Beginning | Result | Used | Remaining |",
+        "| Tax year | Carried in | Net | Allowed | Carried out |",
+    ],
+)
+def test_carryforward_ledger_table_with_another_header_blocks(tmp_path, header):
+    # Re-review B N-I2 probe C: ordinary headers were read as prose, so nothing was checked.
+    text = header + "\n" + "|---" * len(_cells_of(header)) + "|\n| 2024 | 0 | 0 | 0 | 1500 |\n| 2025 | 900 | 0 | 0 | 1500 |\n"
+    problems = _check(tmp_path, {}, {LEDGER: text})
+    assert problems == [
+        LEDGER + ":1: table header is not the ledger header '| Year | Opening | Current-year result | Deduction used | Closing |'; "
+        "use exactly that header; unrecognised ledger table; use the ledger format in tax-prior-year-review"
+    ], problems
+
+
+def test_carryforward_ledger_accepts_balance_headers_and_tables_without_numbers(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row())}
+    balance = LEDGER_TEXT.replace("| Opening |", "| Opening balance |").replace("| Closing |", "| Closing balance |")
+    assert balance != LEDGER_TEXT
+    assert _check(tmp_path, disk, {LEDGER: balance}) == []
+    legend = LEDGER_TEXT + "\n| Column | Meaning |\n|---|---|\n| Opening | carryover in |\n"
+    assert _check(tmp_path, disk, {LEDGER: legend}) == []
+
+
+def _cells_of(header):
+    return [c for c in header.strip("|").split("|")]
 
 
 def test_record_tables_in_the_skill_format_pass_and_other_folders_are_untouched(tmp_path):

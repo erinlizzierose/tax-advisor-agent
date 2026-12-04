@@ -902,9 +902,10 @@ def _lookup(inputs: dict, key: str) -> object:
 
 
 # Inputs that can never be negative: a positive amount may cite a figure printed in parentheses.
+# Basis additions are left out: a loss printed (2,000) entered as an addition raises basis.
 _SIGN_FREE_INPUTS = {
     "capital_loss_carryover": re.compile(r"st_carryover_in|lt_carryover_in|limit"),
-    "basis_rollforward": re.compile(r"opening|(?:additions|reductions)\[[0-9]+\]\.amount"),
+    "basis_rollforward": re.compile(r"opening|reductions\[[0-9]+\]\.amount"),
 }
 
 
@@ -1233,6 +1234,11 @@ def _check_ledger_tags(ws: _Workspace, problems: _Problems, path: str, text: str
 
 _LEDGER_WORD_RE = re.compile(r"open|clos|basis|carry|deduct")
 _RECORD_TABLE_FIX = "unrecognised ledger table; use the ledger format in tax-prior-year-review"
+# CARRYFORWARD_LEDGER.md: every table with a number in it must have exactly this header
+# ("Opening balance"/"Closing balance" and the other _HEADER_ALIASES read the same).
+_LEDGER_HEADER = "| Year | Opening | Current-year result | Deduction used | Closing |"
+_LEDGER_HEADER_KEYS = tuple(_header_key(cell) for cell in _cells(_LEDGER_HEADER))
+_DIGIT_RE = re.compile(r"[0-9]")
 
 
 def _check_record_tables(problems: _Problems, path: str, text: str) -> None:
@@ -1248,6 +1254,18 @@ def _check_record_tables(problems: _Problems, path: str, text: str) -> None:
             index += 1
         if start + 1 >= index or not _is_separator(lines[start + 1]):
             problems.add(path, start + 1, "table has no separator row under its header", _RECORD_TABLE_FIX)
+            continue
+        if (
+            path == CARRYFORWARD_LEDGER
+            and tuple(_header_key(cell) for cell in _cells(lines[start])) != _LEDGER_HEADER_KEYS
+            and any(_DIGIT_RE.search(line) for line in lines[start:index])
+        ):
+            problems.add(
+                path,
+                start + 1,
+                "table header is not the ledger header '%s'" % _LEDGER_HEADER,
+                "use exactly that header; " + _RECORD_TABLE_FIX,
+            )
             continue
         for cell in _cells(lines[start]):
             key = _header_key(cell)
@@ -1604,12 +1622,25 @@ def _check_dependents(ws: _Workspace, problems: _Problems, changed: Set[str]) ->
             problems.add(
                 path,
                 0,
-                "files that cite or tag this file would no longer check: %s" % ", ".join(names),
-                "fix them in the same write (a multi-file patch) or before this change",
+                "files that cite or tag this file would no longer check: %s (their problems are listed under "
+                "their own paths and may be older than this change)" % ", ".join(names),
+                "fix them in the same write (a multi-file patch); if you write one file at a time, add the new "
+                "value next to the old one, update those files, then remove the old value",
             )
+    before = set(problems.items)
     for other, year, text in checklists:
         problems.current = other
         _check_readiness(ws, problems, other, year, text)
+    ready = sorted({item[0] for item in problems.items - before})
+    if ready:
+        for path in sorted(changed):
+            problems.add(
+                path,
+                0,
+                "a READY filing checklist (%s) reran the full workspace check after this change, and it found the "
+                "problems listed under %s" % (", ".join(other for other, _, _ in checklists), ", ".join(ready)),
+                "fix those files too; they block this write while a checklist says READY",
+            )
 
 
 def check_workspace(root: Path, files: Dict[str, Optional[str]], changed: Set[str]) -> List[str]:

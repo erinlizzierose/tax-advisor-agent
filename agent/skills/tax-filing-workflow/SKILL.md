@@ -9,7 +9,7 @@ Use this skill to prepare the active filing year identified in `CURRENT_STATE.md
 
 The active year lives permanently at `03_TAX_YEARS/TY_YYYY/`. Don't create or move it into a separate current-year directory.
 
-Write only to `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and `03_TAX_YEARS/TY_YYYY/WORKING/`. You may start a new year by writing `03_TAX_YEARS/TY_YYYY/WORKING/` files. Where this workflow says software output, drafts, filed returns or acceptance evidence are stored in `Filing/` (or any other source folder, including `Real_Estate/`), the user stores them: ask the user to place the file there, then record its canonical path in the `WORKING/` file. A blocked write is expected: don't retry it and don't work around it.
+Write only to `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and `03_TAX_YEARS/TY_YYYY/WORKING/`. You may start a new year by writing `03_TAX_YEARS/TY_YYYY/WORKING/` files. Where this workflow says software output, drafts, filed returns or acceptance evidence are stored in `Filing/` (or any other source folder, including `Real_Estate/`), the user stores them: ask the user to place the file there, then record its canonical path in the `WORKING/` file. A blocked write to a protected path is expected: don't retry it or work around it; tell the user what you wanted to change. A recheck block (`[tax-advisor-recheck]`) about your numbers means fix what it lists and write again (see `tax-calculations`).
 
 Follow the phases in order unless a deadline requires triage.
 
@@ -122,6 +122,10 @@ Update `03_TAX_YEARS/TY_YYYY/WORKING/FILING_CHECKLIST.md`. In it, list every val
 - `## Inputs to verify`: values cited to a source document. Ask the user to tick each line against the document.
 - `## Stated by the user (no document)`: values cited to `00_CONTROL/FACT_REGISTER.md`. Ask the user to confirm each one.
 - `## Law and research figures`: values cited to `02_RESEARCH/` or `00_CONTROL/SOURCE_LEDGER.md`.
+
+The recheck reads cited values only in text files. For a value cited to a PDF, an image or an export such as OFX or JSON, end its line with `— checked for existence only — verify the value yourself`, and ask the user to check that value with extra care.
+
+While this checklist says READY, a later change to a calculation sheet, the fact register, a research note or a cited file rechecks the whole workspace (see `tax-calculations`).
 
 Have the user tick the lists, then ask them to approve proceeding with the final filing package. Silence is not approval. If no one can answer, record the request in `00_CONTROL/OPEN_QUESTIONS.md` and stop at the gate. Only after the user approves, write this line in `FILING_CHECKLIST.md`:
 

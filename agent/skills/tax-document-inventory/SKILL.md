@@ -7,7 +7,7 @@ description: Load before analyzing any tax year, and whenever source documents n
 
 Use this skill before any analysis of a tax year, and whenever the question is "what evidence do we have, and what is missing". It produces `03_TAX_YEARS/TY_YYYY/WORKING/DOCUMENT_INVENTORY.md`.
 
-Write only to `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and `03_TAX_YEARS/TY_YYYY/WORKING/`. You never create, move, rename or copy source documents, and you never create source-category subfolders. If a document or folder should exist, ask the user to place or create it, then record its actual path. A blocked write is expected: don't retry it and don't work around it.
+Write only to `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and `03_TAX_YEARS/TY_YYYY/WORKING/`. You never create, move, rename or copy source documents, and you never create source-category subfolders. If a document or folder should exist, ask the user to place or create it, then record its actual path. A blocked write to a protected path is expected: don't retry it or work around it; tell the user what you wanted to change. A recheck block (`[tax-advisor-recheck]`) about your numbers means fix what it lists and write again (see `tax-calculations`).
 
 ## Tax-year folder rules (Manual §2)
 

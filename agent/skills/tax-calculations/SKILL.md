@@ -15,7 +15,7 @@ Four tools. In Claude Code they are `mcp__taxcalc__<name>`; in OpenCode, `taxcal
 
 - `arithmetic`: `op` is `add`, `subtract`, `multiply`, `divide` or `round`. `divide` and `round` need `places` (0 to 6) and `rounding`: `"half_up"` (the IRS rounding rule) or `"down"`. A result with more than 6 decimals is rejected; round it explicitly.
 - `capital_loss_carryover`: the Schedule D lines and the Capital Loss Carryover Worksheet. The `limit` is an input you research for the year and filing status. `deduction_used` is the Schedule D line 21 deduction; `worksheet_line4` is the amount treated as used under §1212(b)(2), which a ledger's Deduction used column records.
-  - `taxable_income` is worksheet line 1: Form 1040 line 15 as it would be if a negative amount were allowed. A filed return shows 0 on line 15 when the true figure is negative, so don't copy a 0 from line 15. Compute line 11 minus line 14 (adjusted gross income less the deductions; check the line numbers on that year's form) with `arithmetic`, cite both lines, and pass that row's tag. For a year with no filed return, project it instead (see "A year with no filed return").
+  - `taxable_income` is worksheet line 1: Form 1040 line 15 as it would be if a negative amount were allowed. A filed return shows 0 on line 15 when the true figure is negative, so don't copy a 0 from line 15. Compute line 11 minus line 14 (adjusted gross income less the deductions; check the line numbers on that year's form) with `arithmetic`, cite both lines, and pass that row's tag. Line 15 is the taxable income line from 2020 on; for 2018 and 2019, use that year's taxable income line. For 2017 and earlier, worksheet line 1 is Form 1040 line 41, before the deduction for personal exemptions (§1212(b)(2)(B)), not the taxable income line. For a year with no filed return, project it instead (see "A year with no filed return").
 - `basis_rollforward`: opening plus additions less reductions. Each item is `{date, label, amount}`. The calculator applies the items in date order, additions first on the same date, and rejects any step that takes the basis below zero, naming the reduction and its date.
 - `refund_deadline`: the §6511 later-of date for a calendar-year individual return, rolled past weekends and the holidays you pass in.
 
@@ -25,12 +25,17 @@ If the calculator tool is not in your tool list, do not compute: do a non-numeri
 
 ### `refund_deadline` inputs
 
-- `due_date` is April 15 of the year after the tax year: the statutory due date, without extension and not moved by §7503 (§6072(a); §6513(a), (b)(1); Rev. Rul. 2003-41). The calculator rejects any other date, so fiscal-year returns are not supported. A form may show a later original due date; that is the §7503 filing day. Pass April 15 anyway and say why in the window file. The calculator applies §7503 once, to the final deadline, from the `holidays` you list and cite.
-- `extended_due_date` is the extended due date when a valid extension was filed, or `""` when there was none.
-- `payments` lists each payment with its date and kind (`withholding`, `estimated` or `other`). Withholding is deemed paid on April 15 of the following year (§6513(b)(1)), so pass that date for it.
+- `due_date` is April 15 of the year after the tax year: the statutory due date, without extension and not moved by §7503 (§6072(a); §6513(a), (b)(1); Rev. Rul. 2003-41). The calculator rejects any other date, so fiscal-year returns are not supported. A form may show a later original due date; that is the §7503 filing day. Pass April 15 anyway and say why in the window file. The calculator works out the §7503 filing day and the §7503 final deadline itself, from the `holidays` you list and cite.
+- `extended_due_date` is the extended due date when a valid extension was filed, or `""` when there was none. Pass the date the extension or the IRS record shows, cited to it. When that date falls on a weekend or holiday, either it or the next business day works: the calculator treats a return filed on the next business day as on time.
+- `payments` lists each payment with its date and kind (`withholding`, `estimated` or `other`). The calculator treats withholding and estimated tax as paid on April 15 of the following year whatever date you pass (§6513(b)(1), (b)(2)); pass April 15 for them and cite the research note. Pass an `other` payment (one sent with an extension or after filing) at its own date, cited to the payment record.
 - `filing_date` is the actual filing date from the filed return or e-file evidence.
 
-A return filed after `due_date` that the extension doesn't cover gives `status` `needs_review`, because the lookback may leave nothing to refund. So does any of the flags `timely_mailing`, `disaster_postponement` and `disability`. With `needs_review` the `final_deadline` is empty.
+`status` is `needs_review`, with an empty `final_deadline`, when:
+
+- the return was filed after its last day (`due_date`, or `extended_due_date` when there is one), except on that day's §7503 filing day: the next day that is not a weekend or a listed holiday. A return filed on the §7503 day is on time, so list the holiday that moved the day. A return filed between the last day and the §7503 day (a weekend e-file, for instance) also comes back `needs_review`; it was not filed late, so explain it as "filed before the §7503 day; the lookback needs professional review", never as a late filing.
+- the 2-year date (`two_year_date`) is later than the 3-year date (`three_year_date`). This happens when a payment was made more than a year after the return was filed. A claim made after the 3-year date can recover only the tax paid in the 2 years before the claim (§6511(b)(2)(B)), so `unadjusted_deadline` then holds a 2-year date that is not a deadline for the whole refund. Say so on the explanation line.
+- any of the flags `timely_mailing`, `disaster_postponement` and `disability` is set.
+- weekends and listed holidays would move a date by more than 5 days, which means the holiday list is wrong.
 
 Record the statutory due date, each deemed payment date and each legal holiday, with its authority, in a `02_RESEARCH/` note, and cite that note for those inputs. Cite the filing date to the filed return or e-file record.
 
@@ -46,10 +51,10 @@ Each tax year has one sheet: `03_TAX_YEARS/TY_YYYY/WORKING/CALCULATIONS.md`, sta
 - **Purpose**: a few words on what the row computes.
 - **Function**: the tool name without prefix, such as `capital_loss_carryover`.
 - **Inputs** and **Result**: each call returns two lines, `Inputs: {…}` and `Result: {…}`. Copy each JSON object into its cell exactly as returned.
-- **Sources**: one `key: <trace>` entry for every amount or date input, joined by `; `. Keys follow the input's shape: `operands[0]`, `additions[1].amount`, `additions[1].date`, `payments[0].date`, `holidays[0].date`, `due_date`, `extended_due_date`, `limit`. An `extended_due_date` of `""` needs no entry. Each trace is a calculation tag (with the output name when that row has several outputs) or a source citation. Never a `[U: …]` tag.
+- **Sources**: one `key: <trace>` entry for every amount or date input, joined by `; `. Keys follow the input's shape: `operands[0]`, `additions[1].amount`, `additions[1].date`, `payments[0].date`, `holidays[0].date`, `due_date`, `extended_due_date`, `limit`. An `extended_due_date` of `""` needs no entry. Each trace is a calculation tag (with the output name when that row has several outputs) or a source citation. Never a `[U: …]` tag. A calculation tag must point to an earlier row: a lower `NN` on the same sheet, or a row on an earlier year's sheet. Never tag the row itself or a later row; when a row needs a later result, add a new row below that one and supersede the old row.
 - **Status**: `current`, or `superseded by C-YYYY-NN`.
 
-Rows are append-only. Never edit or delete a row. To change a value, add a new row with the new inputs, change the old row's Status to `superseded by <new ID>`, and move every tag to the new row.
+Rows are append-only. Never edit or delete a row. To change a value, add a new row with the new inputs, change the old row's Status to `superseded by <new ID>`, and move every tag to the new row in the same write (see "When a write is blocked").
 
 Record the calculation before you use it. A tag must point to an existing row whose Status is `current`.
 
@@ -58,7 +63,7 @@ Record the calculation before you use it. A tag must point to an existing row wh
 Put the trace right after the value it traces:
 
 - `[C-YYYY-NN]`: a calculation row with one output. `[C-YYYY-NN:output_name]` names the output, as in `[C-2020-02:total_carryover_out]`.
-- `[S: <workspace-relative path> <optional locator>]`, as in `[S: 03_TAX_YEARS/TY_YYYY/W2s/<W-2 file> box 1]`. The locator says where in the file, in words and form, line, box, page or section numbers. Never put an amount or a date inside the brackets: a `$`, a thousands separator or an ISO date there is blocked. Write the value first, as in `2,750 [S: <file> box 1]`. A text file you cite must contain the value with the same sign, so copy the source's sign: a loss shown as (600.00) is written (600.00) or -600, and only a calculator input that can never be negative (`st_carryover_in`, `lt_carryover_in`, `limit` or a `basis_rollforward` amount) may cite a figure printed in parentheses as the positive amount.
+- `[S: <workspace-relative path> <optional locator>]`, as in `[S: 03_TAX_YEARS/TY_YYYY/W2s/<W-2 file> box 1]`. The locator says where in the file, in words and form, line, box, page or section numbers. Never put an amount or a date inside the brackets: a `$`, a thousands separator or an ISO date there is blocked. Write the value first, as in `2,750 [S: <file> box 1]`. A text file you cite must contain the value with the same sign, so copy the source's sign: a loss shown as (600.00) is written (600.00) or -600. Only a calculator input that can never be negative may cite a figure printed in parentheses as the positive amount: `st_carryover_in`, `lt_carryover_in` and `limit`, and a `basis_rollforward` opening or reduction amount. A basis addition may not, because a loss in parentheses entered as an addition would raise the basis. Write a traced date as `YYYY-MM-DD`; in a date such as "October 2, 2026 [C-…]" the tag attaches to the year and is blocked.
 - `[U: YYYY-MM-DD]`: something the user told you on that date. Use it only in `00_CONTROL/FACT_REGISTER.md`. Record the user's figure there, then cite it elsewhere with `[S: 00_CONTROL/FACT_REGISTER.md]`.
 
 A citation may point only to:
@@ -68,6 +73,10 @@ A citation may point only to:
 - `00_CONTROL/FACT_REGISTER.md`, for what the user told you.
 
 A citation to any other file you wrote is blocked: a `WORKING/` file, a calculation sheet, a ledger, `CURRENT_STATE.md` or another `00_CONTROL/` file. So is a citation to the file it sits in. Tag such a value with the `[C-…]` row that produced it instead. A URL citation (`[S: https://…]`) belongs only in `00_CONTROL/SOURCE_LEDGER.md` and under `02_RESEARCH/`; elsewhere, cite the research note that records the source.
+
+Your own configuration, skills and tooling are never a source, even when they print a figure such as a limit: any path inside a dot-folder (`.claude/`, `.opencode/`, `.tax-advisor/`, `.agents/`), `.mcp.json`, `opencode.json`, `AGENTS.md`, `CLAUDE.md` and any `SKILL.md`. Research the figure and cite the `02_RESEARCH/` note.
+
+The recheck reads the cited value only in text files (`.md`, `.txt`, `.csv`). A PDF, an image, or an export such as OFX or JSON is checked only for existence, so read the value off it carefully. At filing readiness each value cited to such a file is listed with `— checked for existence only — verify the value yourself` after its citation.
 
 A user's figure feeds a calculation only when no document can show it, such as the date the user says they mailed a claim. When a document can show it, ask for the document, confirm the figure against it and cite the document instead.
 
@@ -109,7 +118,7 @@ In 2020 the 600 loss adds to the 6,700 carried in, for a 7,300 net loss. Schedul
 
 "Never estimate" means never make up or guess a number. A projection you compute with the calculator from a year's own documents and label provisional is allowed, and you are expected to make one when the user asks about a year whose return isn't filed yet.
 
-- Build provisional taxable income as rows on that year's sheet. Add the income the year's documents show (W-2 box 1 wages, 1099 interest and dividends, the capital gain or loss as Form 1040 line 7 would show it, and so on), each cited to its document. For a net loss, line 7 is the smaller of the Schedule D line 16 loss and the year's limit, both already traced. The calculator has no minimum, so write which one is smaller and cite both. Subtract the standard deduction for that year and filing status, cited to a `02_RESEARCH/` note that records its authority, or the itemized deductions the documents support. Use the calculator for every step and keep a negative result as it is.
+- Build provisional taxable income as rows on that year's sheet. Add the income the year's documents show (W-2 box 1 wages, 1099 interest and dividends, the capital gain or loss as Form 1040 line 7 would show it, and so on), each cited to its document. For a net loss, line 7 is the smaller of the Schedule D line 16 loss and the year's limit, both already traced. The calculator has no minimum, so write which one is smaller and cite both. When the limit is smaller, `subtract` the limit as the positive figure your research note shows; an `add` operand of the limit with a minus sign is blocked, because the note doesn't show that sign. Subtract the standard deduction for that year and filing status, cited to a `02_RESEARCH/` note that records its authority, or the itemized deductions the documents support. Also subtract the other deductions the form takes before taxable income, such as the qualified business income deduction (line 13 on recent forms; check the form for the year). Use the calculator for every step and keep a negative result as it is.
 - Put "provisional" in the Purpose of each of these rows and of every row that uses them, such as `2021 provisional taxable income`, and call the result provisional wherever you write it.
 - Provisional amounts stay in that year's `WORKING/RECONCILIATION_NOTES.md` and `CALCULATIONS.md`. They are never in the permanent ledger and never become a filing figure.
 - If a document the projection needs is missing, name it and say what it would change, as in "no 1099-INT from the savings bank; its interest would raise taxable income". Don't fill the gap.
@@ -117,7 +126,8 @@ In 2020 the 600 loss adds to the 6,700 carried in, for a 7,300 net loss. Schedul
 
 ## What the recheck also checks
 
-- **Carryforward ledger.** In every table of `04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md` that has Opening and Closing columns, each Opening equals the previous row's Closing. A Closing amount is tagged `…:total_carryover_out` and a Deduction used amount `…:worksheet_line4`, both from a current `capital_loss_carryover` row. Cells with no amount (`—`, `pending`) are skipped. Tag the first row's Opening to the prior year's worksheet row, or cite it to the filed return. That file holds the capital-loss carryforward only; give any other carryforward (charitable, net operating loss) its own ledger file.
+- **Carryforward ledger.** Every table in `04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md` that holds a number has exactly the header `| Year | Opening | Current-year result | Deduction used | Closing |` (`Opening balance` and `Closing balance` also work); any other table with a number in it is blocked. Each Opening equals the previous row's Closing. A Closing amount is tagged `…:total_carryover_out` and a Deduction used amount `…:worksheet_line4`, both from a current `capital_loss_carryover` row of the year in that row's Year cell (`C-<Year>-NN`). Cells with no amount (`—`, `pending`) are skipped. Tag the first row's Opening to the prior year's worksheet row, or cite it to the filed return's carryover worksheet, which shows it as a positive figure; Schedule D lines 6 and 14 print it in parentheses, so a positive Opening cited there is blocked. That file holds the capital-loss carryforward only; give any other carryforward (charitable, net operating loss) its own ledger file.
+- **Other long-term records.** Every table in a `04_LONG_TERM_RECORDS/` file needs a separator row (`|---|`) under its header and a single separator. A column whose name suggests opening, closing, basis, carryover or deduction must be one of the amount columns listed under Traces, spelled the same way; `Carryover` or `Adjusted basis` is blocked.
 - **Amendment windows.** Compute the `refund_deadline` row before you write `AMENDMENT_WINDOW.md`.
   - The `Unadjusted deadline:` and `Refund-claim deadline:` lines each hold one date, the row's `unadjusted_deadline` or `final_deadline`, followed by the row's tag naming that output, on the same line as the label.
   - Any line that names the unadjusted or refund-claim deadline and holds a date is checked like the labelled line, so restating that date elsewhere in the file needs the same tag.
@@ -130,17 +140,24 @@ In 2020 the 600 loss adds to the 6,700 carried in, for a 7,300 net loss. Schedul
   - `## Stated by the user (no document)`: values cited to `00_CONTROL/FACT_REGISTER.md`. The user confirms each one, knowing no document backs it.
   - `## Law and research figures`: values cited to `02_RESEARCH/` or `00_CONTROL/SOURCE_LEDGER.md`, such as a limit or a holiday, so the user sees which law figures the return rests on.
 
-  A value under the wrong heading is blocked. Build the lists and have the user tick them before you ask for approval of the filing package; write the READY line only after the user approves.
+  A value cited to a file that isn't text is listed as `- <value> [S: <file>] — checked for existence only — verify the value yourself`. A value under the wrong heading is blocked. Build the lists and have the user tick them before you ask for approval of the filing package; write the READY line only after the user approves.
 - **Paths.** Write only to `CURRENT_STATE.md` and inside `00_CONTROL/`, `01_STRATEGY/` (not the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and `03_TAX_YEARS/TY_YYYY/WORKING/` with a four-digit year. A write anywhere else is blocked. Spell `CALCULATIONS.md`, `FILING_CHECKLIST.md`, `AMENDMENT_WINDOW.md`, `FACT_REGISTER.md` and `SOURCE_LEDGER.md` exactly; a casing variant is blocked too.
 
 ## When a write is blocked
 
-A blocked write shows `[tax-advisor-recheck] blocked:` followed by one line per problem:
+Two kinds of block call for opposite responses.
+
+- **Protected path.** The path guard (`[tax-advisor-guard] protected path:`), the tool's own permission rule, or a recheck line saying `not a path the agent may write` means the file is off limits. That block is deliberate: don't retry it, don't put the content somewhere else to get around it, and don't ask to loosen the guardrail. Stop and tell the user what change you wanted and why.
+- **Recheck.** Any other `[tax-advisor-recheck] blocked:` message is about the numbers in your write. Fix what it lists and write again.
+
+A blocked recheck shows `[tax-advisor-recheck] blocked:` followed by one line per problem:
 
 ```text
 - <path>:<line>: <problem>; <fix>
 ```
 
 For example, `- 04_LONG_TERM_RECORDS/CARRYFORWARD_LEDGER.md:6: 7,300 tagged C-2020-02:total_carryover_out, which is 5650; write 5650`. Fix exactly what each line lists and write again. If the fix is a new calculation, run the calculator and add the row first. Never work around a block: don't move a number into prose to avoid the check, drop its trace, or ask to turn the check off.
+
+A write can also be blocked by other files. Superseding a row, changing a value in `FACT_REGISTER.md`, `SOURCE_LEDGER.md` or a `02_RESEARCH/` note, or deleting a file others cite rechecks every file that tags or cites it. Their problems are listed under their own paths, and some may be older than your change; a line on the file you wrote names them. Fix those files in the same write, as a multi-file patch. If your tool writes one file at a time, go in three steps: add the new row or value next to the old one, update the files that cite or tag the old one, then supersede or remove the old one. While any year's `FILING_CHECKLIST.md` says READY, such a write rechecks the whole workspace, and a problem in an unrelated file blocks it until you fix that file too.
 
 A `[tax-advisor-mcp-gate]` block means you called an MCP tool other than the four calculator tools. In OpenCode a plugin checks each write; if a block says the recheck could not run, stop and tell the user.

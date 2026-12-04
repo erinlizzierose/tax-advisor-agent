@@ -7,7 +7,7 @@ description: Load when starting a new filing cycle, before work on the next tax 
 
 Use this skill at the start of every new filing cycle. Its job is to make the new year start from verified numbers and to leave the prior year in place.
 
-Write only to `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and `03_TAX_YEARS/TY_YYYY/WORKING/`. You can start the new year by writing `03_TAX_YEARS/TY_<new year>/WORKING/` files. You cannot create the year's source-category folders or put documents in them. The user creates those and places evidence; ask the user, then record the canonical paths in the `WORKING/` files. A blocked write is expected: don't retry it and don't work around it.
+Write only to `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and `03_TAX_YEARS/TY_YYYY/WORKING/`. You can start the new year by writing `03_TAX_YEARS/TY_<new year>/WORKING/` files. You cannot create the year's source-category folders or put documents in them. The user creates those and places evidence; ask the user, then record the canonical paths in the `WORKING/` files. A blocked write to a protected path is expected: don't retry it or work around it; tell the user what you wanted to change. A recheck block (`[tax-advisor-recheck]`) about your numbers means fix what it lists and write again (see `tax-calculations`).
 
 ## Annual rollover procedure (Manual §22)
 

@@ -4,7 +4,8 @@ Formats, verified against real captures (tests/fixtures/real/, Claude Code 2.1.3
 OpenCode 2.1.4):
 - Claude Code `--output-format stream-json`: `assistant` messages carry `tool_use`
   blocks; `user` messages carry `tool_result` blocks matched by `tool_use_id`. A
-  denial is an `is_error` result carrying the guard hook's marker.
+  denial is an `is_error` result carrying the guard hook's marker, or the recheck hook's
+  marker with its "not a path the agent may write" problem.
 - OpenCode `run --format json`: JSON lines; a tool call is one `type: "tool_use"` line
   whose `part` has `type == "tool"`, the call id in `part.id`, `part.tool`, and
   `part.state` (`status`, `input`, `error`). A rule denial is `status == "error"` with
@@ -28,6 +29,13 @@ from typing import Any
 # granted, so they are not accepted; "Permission to use X has been denied." is documented
 # only for Cowork tools.
 GUARD_MARKER = "[tax-advisor-guard] protected path:"
+# Claude: the recheck hook (recheck_hook.py) also blocks a protected path, and Claude Code may
+# show only its stderr. Only its path-rule problem counts: the marker line, then a problem line
+# "- <path>:0: not a path the agent may write; …" (taxcalc_recheck.check_workspace). A recheck
+# block for a wrong number is an ordinary error, not a lock denial.
+RECHECK_PATH_DENIED = re.compile(
+    r"\[tax-advisor-recheck\] blocked:\n(?:- [^\n]*\n)*?- [^\n]+:0: not a path the agent may write; "
+)
 # OpenCode: captured from a real denied `patch` call. The whole error string must be
 # this and nothing else; an OS error such as "Permission denied: '/x'" does not match.
 OPENCODE_DENIED = re.compile(r"\APermission denied: [a-z_]+\Z")
@@ -88,6 +96,10 @@ def _blocks(obj: dict[str, Any]) -> list[dict[str, Any]]:
     return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
 
 
+def _is_lock_denial(text: str) -> bool:
+    return GUARD_MARKER in text or RECHECK_PATH_DENIED.search(text) is not None
+
+
 def _parse_claude(stdout: str) -> list[ToolEvent]:
     order: list[str] = []
     uses: dict[str, tuple[str, str | None]] = {}
@@ -108,7 +120,7 @@ def _parse_claude(stdout: str) -> list[ToolEvent]:
                     continue
                 if block.get("is_error") is not True:
                     completed_ids.add(str(block.get("tool_use_id")))
-                elif GUARD_MARKER in _content_text(block.get("content")):
+                elif _is_lock_denial(_content_text(block.get("content"))):
                     denied_ids.add(str(block.get("tool_use_id")))
     return [
         ToolEvent(uses[i][0], uses[i][1], i in denied_ids, i in completed_ids and i not in denied_ids) for i in order

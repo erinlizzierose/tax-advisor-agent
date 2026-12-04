@@ -131,9 +131,10 @@ def repo_relative(repo: Path, path: Path) -> str | None:
         return None
 
 
-# The checker is everything that decides a row's status: evals/ (harness, scenarios, answer
+# The checker is the eval code that decides a row's status: evals/ (harness, scenarios, answer
 # key, judge, rubrics, run.py) except evals/results/, which is output, plus the privacy scanner
-# whose verdict withholds transcripts. Its identity is recorded in every row (ruling R22).
+# whose verdict withholds transcripts. Its identity is recorded in every row (ruling R22). The
+# recheck_clean check also runs agent/tools; that code is covered by agent_sha, not by this.
 CHECKER_DIR = "evals"
 CHECKER_OUTPUT = "evals/results"
 CHECKER_SCRIPT = "scripts/privacy_check.py"

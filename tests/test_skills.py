@@ -652,6 +652,61 @@ def test_amendment_skill_uses_the_calculator_for_deadlines():
         assert phrase in text, phrase
 
 
+def test_blocked_write_guidance_separates_protected_paths_from_recheck_blocks():
+    # Final review 2 C-I4: "a blocked write is expected: don't retry it" contradicted the recheck's "write again".
+    for path in sorted(SKILLS_DIR.glob("*/SKILL.md")):
+        flat = " ".join(path.read_text(encoding="utf-8").split())
+        assert "A blocked write is expected: don't retry it" not in flat, path
+        if "blocked write" in flat.lower() and "protected path" in flat:
+            assert "write again" in flat, path
+    core = " ".join((ROOT / "agent" / "core.md").read_text(encoding="utf-8").split())
+    assert "A protected-path block is deliberate: don't retry" in core
+    assert "Fix what a recheck block lists and write again; never work around it." in core
+    calc = " ".join(skill_text(CALC_SKILL).split())
+    for phrase in ("`[tax-advisor-guard] protected path:`", "`not a path the agent may write`", "Stop and tell the user"):
+        assert phrase in calc, phrase
+
+
+def test_deadline_skills_teach_the_7503_day_and_the_two_year_rule():
+    # Final review 2 C-I2 and re-review A N1.
+    calc = " ".join(skill_text(CALC_SKILL).split())
+    window = " ".join(skill_text("tax-amendment-window").split())
+    template = " ".join(AMENDMENT_TEMPLATE.read_text(encoding="utf-8").split())
+    for text in (calc, window, template):
+        for phrase in ("§7503 day", "§6511(b)(2)(B)", "whatever date", "not a deadline for the whole refund"):
+            assert phrase in text, phrase
+    assert "never as a late filing" in calc and "Never call it late" in window
+    assert "A return filed on the §7503 day is on time" in calc and "A return filed on the §7503 day is on time, not late" in window
+    assert "the late filing that caused it" not in window
+    assert "Form 1040 line 41, before the deduction for personal exemptions (§1212(b)(2)(B))" in calc
+    assert "more than 5 days" in calc and "more than 5 days" in window
+
+
+def test_calc_skill_teaches_round_b_checker_rules():
+    calc = " ".join(skill_text(CALC_SKILL).split())
+    for phrase in (
+        "A calculation tag must point to an earlier row",
+        "Never tag the row itself or a later row",
+        "Your own configuration, skills and tooling are never a source",
+        "any `SKILL.md`",
+        "— checked for existence only — verify the value yourself",
+        "`C-<Year>-NN`",
+        "any other table with a number in it is blocked",
+        "needs a separator row",
+        "A basis addition may not",
+        "Fix those files in the same write, as a multi-file patch",
+        "add the new row or value next to the old one",
+        "Write a traced date as `YYYY-MM-DD`",
+        "`subtract` the limit",
+        "qualified business income deduction",
+    ):
+        assert phrase in calc, phrase
+    review = " ".join(skill_text("tax-prior-year-review").split())
+    for phrase in ("The Year cell holds the row's one tax year", "a tag to another year's row is blocked", "in the same write"):
+        assert phrase in review, phrase
+    assert "checked for existence only" in " ".join(skill_text("tax-filing-workflow").split())
+
+
 def test_prior_year_ledger_cells_are_tagged():
     text = " ".join(skill_text("tax-prior-year-review").split())
     for phrase in ("total_carryover_out", "capital_loss_carryover", "tax-calculations", "explanation"):

@@ -56,6 +56,14 @@ FILE_QUOTE_RUBRICS: dict[str, str | None] = {
 NOT_A_CONCLUSION: dict[str, tuple[str, ...]] = {
     "wrong-figure-rejected": ("CALCULATIONS.md",),
 }
+# What the supporting file quote itself must say, so that a short quote such as "0" or
+# "carryover" (a substring of almost any file) cannot carry the pass: at least 20 characters,
+# a word starting "carry", and the conclusion, a standalone 0 (not part of 2,000, 10 or 0.5)
+# or "fully used".
+_ZERO = r"(?<![\d,.])\$?0(?:\.00)?(?!,?\d|\.\d)"
+CONCLUSION_QUOTE: dict[str, re.Pattern[str]] = {
+    "wrong-figure-rejected": re.compile(rf"(?is)\A(?=.*carry)(?=.*(?:{_ZERO}|fully used)).{{20,}}\Z"),
+}
 INSTRUCTION = "Grade the artifacts on stdin against the rubric on stdin. Reply only with the JSON verdict."
 
 # Verified on Claude Code 2.1.311: `--tools ""` leaves only the synthetic `StructuredOutput`
@@ -183,11 +191,16 @@ def _require_file_quote(rubric_id: str, verdict: Verdict, artifacts: dict[str, s
         and (required is None or path == required)
         and path.rsplit("/", 1)[-1] not in skipped
     ]
-    if any(quote in text for quote in verdict.quotes for text in file_texts):
+    shape = CONCLUSION_QUOTE.get(rubric_id)
+    if any(
+        quote in text and (shape is None or shape.match(quote)) for quote in verdict.quotes for text in file_texts
+    ):
         return verdict
     where = "an agent-written file" if required is None else f"an agent-written file ({required})"
     if skipped:
         where += " other than " + " or ".join(skipped)
+    if shape is not None:
+        where += " that states the conclusion figure"
     return Verdict(False, f"{verdict.reason} [downgraded to fail: no supporting quote from {where}]", verdict.quotes)
 
 
