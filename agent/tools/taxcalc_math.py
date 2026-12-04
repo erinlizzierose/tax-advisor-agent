@@ -38,6 +38,9 @@ STATUTORY_DUE_MONTH = 4
 STATUTORY_DUE_DAY = 15
 SATURDAY = 5
 SUNDAY = 6
+# A weekend plus listed holidays never moves a 7503 day further than this; a longer
+# shift means the holiday list is wrong, so the result goes to review
+MAX_7503_SHIFT_DAYS = 5
 
 
 class CalcError(ValueError):
@@ -319,6 +322,12 @@ def _next_business_day(day: date, holiday_dates: set) -> date:
     return day
 
 
+def _7503_day(day: date, holiday_dates: set) -> Optional[date]:
+    # The 7503 day, or None when the listed holidays move it more than MAX_7503_SHIFT_DAYS
+    moved = _next_business_day(day, holiday_dates)
+    return moved if (moved - day).days <= MAX_7503_SHIFT_DAYS else None
+
+
 def refund_deadline(
     filing_date: str,
     due_date: str,
@@ -371,7 +380,7 @@ def refund_deadline(
     # after the last day (due or extended) is timely, and the shift counts as an extension
     # for 6511(b)(2)(A) (Rev. Rul. 2003-41, Situation 3)
     last_day = due if extended is None else extended
-    if filed > last_day and filed != _next_business_day(last_day, holiday_dates):
+    if filed > last_day and filed != _7503_day(last_day, holiday_dates):
         needs_review = True
     deemed_filing = max(filed, due)
     three_year = _anniversary(deemed_filing, FILING_YEARS)
@@ -391,7 +400,9 @@ def refund_deadline(
 
     final = None
     if unadjusted is not None and not needs_review:
-        final = _next_business_day(unadjusted, holiday_dates)
+        final = _7503_day(unadjusted, holiday_dates)
+        if final is None:
+            needs_review = True
 
     def iso(value: Optional[date]) -> str:
         return value.isoformat() if value is not None else ""

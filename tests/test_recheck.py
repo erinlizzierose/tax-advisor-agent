@@ -621,17 +621,49 @@ def test_citation_pass_including_dates(tmp_path):
 
 
 @pytest.mark.parametrize("shown", ["(5,000)", "($5,000)", "(5,000.00)"])
-def test_positive_citation_matches_loss_printed_in_parentheses(tmp_path, shown):
+def test_positive_prose_citation_to_a_loss_in_parentheses_blocks(tmp_path, shown):
+    # Final review 2 B-C2 / C-I1: in prose the sign must match.
     overlay = {"00_CONTROL/NOTES.md": "Carryover 5,000 [S: %s Schedule D line 14]\n" % F1040}
-    assert _check(tmp_path, {F1040: "Schedule D line 14 %s\n" % shown}, overlay) == []
+    problems = _check(tmp_path, {F1040: "Schedule D line 14 %s\n" % shown}, overlay)
+    assert len(problems) == 1 and "5,000 not found in " + F1040 in problems[0], problems
 
 
-def test_calc_row_input_sourced_to_loss_printed_in_parentheses(tmp_path):
+@pytest.mark.parametrize("shown", ["(5,000)", "($5,000)", "(5,000.00)"])
+def test_carryover_in_may_cite_a_figure_in_parentheses(tmp_path, shown):
+    inputs = CLC_INPUTS.replace('"lt_carryover_in":"0"', '"lt_carryover_in":"5,000"')
+    sources = CLC_SOURCES.replace("lt_carryover_in: [S: %s]" % B_SRC, "lt_carryover_in: [S: %s Schedule D line 14]" % F1040)
+    result = _clc_row(inputs=inputs, sources=sources).replace(
+        '{"deduction_used":"1000","worksheet_line4":"1000","st_carryover_out":"0","lt_carryover_out":"0","total_carryover_out":"0"}',
+        '{"deduction_used":"3000","worksheet_line4":"3000","st_carryover_out":"0","lt_carryover_out":"3000","total_carryover_out":"3000"}',
+    )
+    disk = {F1040: "Line 15 taxable income: 50,000\nSchedule D line 14 %s\n" % shown}
+    assert _check(tmp_path, disk, {SHEET_2024: _calc_sheet(result)}) == []
+
+
+def test_arithmetic_operand_may_not_cite_a_figure_in_parentheses(tmp_path):
     row = (
         '| C-2024-01 | Opening | arithmetic | {"op":"add","operands":["5,000"]} | {"result":"5000"} '
         "| operands[0]: [S: %s] | current |" % F1040
     )
-    assert _check(tmp_path, {F1040: "Schedule D line 14 (5,000)\n"}, {SHEET_2024: _calc_sheet(row)}) == []
+    problems = _check(tmp_path, {F1040: "Schedule D line 14 (5,000)\n"}, {SHEET_2024: _calc_sheet(row)})
+    assert len(problems) == 1 and "operands[0] 5,000 not found in " + F1040 in problems[0], problems
+
+
+@pytest.mark.parametrize("key", ["st_net_before_carryover", "lt_net_before_carryover"])
+def test_sign_flipped_net_gain_input_blocks(tmp_path, key):
+    # Final review 2 B-C2 probe P1: a (3,000) loss passed as a 3,000 gain recomputes to no deduction.
+    src = "03_TAX_YEARS/TY_2024/1099s/B2.md"
+    inputs = CLC_INPUTS.replace('"st_net_before_carryover":"-1000"', '"st_net_before_carryover":"0"').replace(
+        '"%s":"0"' % key, '"%s":"3000"' % key
+    )
+    sources = CLC_SOURCES.replace("%s: [S: %s]" % (key, B_SRC), "%s: [S: %s]" % (key, src))
+    row = _clc_row(inputs=inputs, sources=sources).replace(
+        '{"deduction_used":"1000","worksheet_line4":"1000","st_carryover_out":"0","lt_carryover_out":"0","total_carryover_out":"0"}',
+        '{"deduction_used":"0","worksheet_line4":"0","st_carryover_out":"0","lt_carryover_out":"0","total_carryover_out":"0"}',
+    )
+    disk = {src: "Short-term net: (3,000)\nLong-term net: (3,000)\n", B_SRC: "Short-term net: 0\nLong-term net: 0\nCarryover in: 0\n"}
+    problems = _check(tmp_path, disk, {SHEET_2024: _calc_sheet(row)})
+    assert len(problems) == 1 and "%s 3000 not found in %s" % (key, src) in problems[0], problems
 
 
 @pytest.mark.parametrize("shown", ["-5,000", "\u22125,000", "(6,000)"])
@@ -1654,3 +1686,254 @@ def test_carryforward_ledger_requires_the_carryover_output_names(tmp_path):
     disk = {SHEET_2024: _calc_sheet(_clc_row(), add)}
     problems = _check(tmp_path, disk, {LEDGER: LEDGER_TEXT.replace("0 [C-2024-01:total_carryover_out]", "0 [C-2024-02:result]")})
     assert len(problems) == 1 and "capital_loss_carryover" in problems[0], problems
+
+
+# --- final review 2 B-C1: calculation rows must rest on cited sources --------------------------
+
+SHEET_2023 = "03_TAX_YEARS/TY_2023/WORKING/CALCULATIONS.md"
+
+
+def _add_row(row_id, operand, trace):
+    return '| %s | Prior carryover | arithmetic | {"op":"add","operands":["%s"]} | {"result":"%s"} | operands[0]: %s | current |' % (
+        row_id,
+        operand,
+        operand,
+        trace,
+    )
+
+
+def test_self_sourced_calc_row_blocks(tmp_path):
+    # Probe P6a: a row citing itself launders any number.
+    overlay = {SHEET_2024: _calc_sheet(_add_row("C-2024-01", "9999", "[C-2024-01]")), WORKING_NOTES: "Carryover in $9,999 [C-2024-01]\n"}
+    problems = _check(tmp_path, {}, overlay)
+    assert problems == [
+        SHEET_2024 + ":5: C-2024-01 input operands[0] is tagged C-2024-01, its own row; "
+        "tag a row above it in the same sheet or a row in an earlier year's sheet; every calculation must rest on cited sources"
+    ], problems
+
+
+def test_two_row_cycle_blocks(tmp_path):
+    # Probe P6b: C-2024-01 <- C-2024-02 <- C-2024-01.
+    sheet = _calc_sheet(_add_row("C-2024-01", "9999", "[C-2024-02]"), _add_row("C-2024-02", "9999", "[C-2024-01]"))
+    problems = _check(tmp_path, {}, {SHEET_2024: sheet})
+    assert len(problems) == 2, problems
+    assert problems[0].startswith(SHEET_2024 + ":5: C-2024-01 input operands[0] is tagged C-2024-02, which is not an earlier row"), problems
+    assert problems[1].startswith(SHEET_2024 + ":6: C-2024-02 input operands[0] is tagged C-2024-01, which does not rest on cited sources"), problems
+
+
+def test_cross_year_cycle_and_fabricated_carryover_block(tmp_path):
+    # Probe P6c: a fabricated lt_carryover_in fed through a cycle across two years' sheets.
+    sheet_2023 = _calc_sheet(_add_row("C-2023-01", "1500", "[C-2024-01]"))
+    inputs = CLC_INPUTS.replace('"lt_carryover_in":"0"', '"lt_carryover_in":"1500"')
+    clc = _clc_row("C-2024-02", inputs=inputs, sources=CLC_SOURCES.replace("lt_carryover_in: [S: %s]" % B_SRC, "lt_carryover_in: [C-2023-01]"))
+    clc = clc.replace(
+        '{"deduction_used":"1000","worksheet_line4":"1000","st_carryover_out":"0","lt_carryover_out":"0","total_carryover_out":"0"}',
+        '{"deduction_used":"2500","worksheet_line4":"2500","st_carryover_out":"0","lt_carryover_out":"0","total_carryover_out":"0"}',
+    )
+    sheet_2024 = _calc_sheet(_add_row("C-2024-01", "1500", "[C-2023-01]"), clc)
+    problems = _check(tmp_path, {}, {SHEET_2023: sheet_2023, SHEET_2024: sheet_2024})
+    assert any(p.startswith(SHEET_2023 + ":5: C-2023-01 input operands[0] is tagged C-2024-01, which is not an earlier row") for p in problems), problems
+    assert any(p.startswith(SHEET_2024 + ":5: C-2024-01 input operands[0] is tagged C-2023-01, which does not rest on cited sources") for p in problems), problems
+    assert any(p.startswith(SHEET_2024 + ":6: C-2024-02 input lt_carryover_in is tagged C-2023-01, which does not rest") for p in problems), problems
+
+
+def test_tag_to_a_disk_row_that_does_not_rest_on_sources_blocks(tmp_path):
+    # A row written before this rule (or edited outside the agent) cannot launder through a later sheet.
+    disk = {SHEET_2023: _calc_sheet(_add_row("C-2023-01", "1500", "[C-2023-02]"), _add_row("C-2023-02", "1500", "[C-2023-01]"))}
+    problems = _check(tmp_path, disk, {SHEET_2024: _calc_sheet(_add_row("C-2024-01", "1500", "[C-2023-01]"))})
+    assert len(problems) == 1 and "C-2023-01 input operands[0] is tagged C-2023-02, which is not an earlier row" in problems[0], problems
+    grounded = {SHEET_2023: _calc_sheet(_add_row("C-2023-01", "0", "[S: %s]" % B_SRC), _add_row("C-2023-02", "0", "[C-2023-01]"))}
+    assert _check(tmp_path, grounded, {SHEET_2024: _calc_sheet(_add_row("C-2024-01", "0", "[C-2023-02]"))}) == []
+
+
+# --- final review 2 B-C3: ledger Closing and Deduction used tags come from that year's row ------
+
+
+def test_ledger_closing_tagged_to_another_years_row_blocks(tmp_path):
+    # Probe P8: a 2025 Closing tagged to the 2024 row carries the carryover out unreduced.
+    disk = {SHEET_2024: _calc_sheet(_clc_row())}
+    ledger = LEDGER_TEXT + "| 2025 | 0 [C-2024-01:total_carryover_out] | — | — | 0 [C-2024-01:total_carryover_out] |\n"
+    problems = _check(tmp_path, disk, {LEDGER: ledger})
+    assert problems == [
+        LEDGER + ":4: Closing 0 for 2025 is tagged C-2024-01, a row of another year; "
+        "tag it with total_carryover_out from a current capital_loss_carryover row in the TY_2025 sheet"
+    ], problems
+    deduction = LEDGER_TEXT + "| 2025 | 0 [C-2024-01:total_carryover_out] | — | 1,000 [C-2024-01:worksheet_line4] | — |\n"
+    problems = _check(tmp_path, disk, {LEDGER: deduction})
+    assert len(problems) == 1 and problems[0].startswith(LEDGER + ":4: Deduction used 1,000 for 2025 is tagged C-2024-01"), problems
+
+
+def test_ledger_closing_without_a_year_cell_blocks(tmp_path):
+    disk = {SHEET_2024: _calc_sheet(_clc_row())}
+    ledger = "| Opening | Closing |\n|---|---|\n| 0 [S: %s] | 0 [C-2024-01:total_carryover_out] |\n" % B_SRC
+    problems = _check(tmp_path, disk, {LEDGER: ledger})
+    assert len(problems) == 1 and "without one tax year in its Year cell" in problems[0], problems
+
+
+# --- final review 2 B-I1: a change rechecks the files that depend on it ------------------------
+
+
+def test_superseding_a_tagged_row_blocks_until_the_tags_move(tmp_path):
+    # Probe P2b: superseding C-2024-01 left the ledger tagged to it.
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT}
+    new = _calc_sheet(_clc_row(status="superseded by C-2024-02"), _clc_row("C-2024-02"))
+    problems = _check(tmp_path, disk, {SHEET_2024: new})
+    assert len(problems) == 3, problems
+    assert sum(p.startswith(LEDGER + ":3: ") and "superseded by C-2024-02" in p for p in problems) == 2, problems
+    assert SHEET_2024 + ":0: files that cite or tag this file would no longer check: " + LEDGER in "\n".join(problems), problems
+    moved = LEDGER_TEXT.replace("C-2024-01", "C-2024-02")
+    assert _check(tmp_path, disk, {SHEET_2024: new, LEDGER: moved}) == []
+
+
+def test_changing_a_cited_fact_register_value_blocks(tmp_path):
+    # Probe P5: 5,000 -> 6,000 in the fact register while a note still cites 5,000.
+    disk = {FR: "Prior loss $5,000 [U: 2026-09-15]\n", WORKING_NOTES: "The user says 5,000 [S: %s]\n" % FR}
+    problems = _check(tmp_path, disk, {FR: "Prior loss $6,000 [U: 2026-09-15]\n"})
+    assert len(problems) == 2, problems
+    assert problems[0].startswith(FR + ":0: files that cite or tag this file would no longer check: " + WORKING_NOTES), problems
+    assert problems[1].startswith(WORKING_NOTES + ":1: 5,000 not found in " + FR), problems
+    fixed = {FR: "Prior loss $6,000 [U: 2026-09-15]\n", WORKING_NOTES: "The user says 6,000 [S: %s]\n" % FR}
+    assert _check(tmp_path, disk, fixed) == []
+
+
+def test_deleting_a_cited_file_blocks(tmp_path):
+    # Probe P12: a patch deleting a cited fact register or research note.
+    disk = {FR: "Prior loss $5,000 [U: 2026-09-15]\n", WORKING_NOTES: "The user says 5,000 [S: %s]\n" % FR}
+    problems = _check(tmp_path, disk, {FR: None})
+    assert any(p.startswith(WORKING_NOTES + ":1: ") and "does not exist" in p for p in problems), problems
+    assert any(p.startswith(FR + ":0: files that cite") for p in problems), problems
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT}
+    problems = _check(tmp_path, disk, {LIMIT_SRC: None})
+    assert any(p.startswith(SHEET_2024 + ":5: ") and "does not exist" in p for p in problems), problems
+
+
+def test_a_change_with_a_ready_checklist_on_disk_reruns_the_readiness_check(tmp_path):
+    # Probe P9b: with a READY checklist, a research or fact change rechecks the whole workspace.
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT, NOTES: "paid $1,500\n"}
+    change = {"02_RESEARCH/other.md": "Nothing numeric here.\n"}
+    assert _check(tmp_path, disk, change) == []
+    problems = _check(tmp_path, dict(disk, **{CHECKLIST: READY_CHECKLIST}), change)
+    assert len(problems) == 1 and problems[0].startswith(NOTES + ":1: "), problems
+
+
+def test_an_unrelated_change_does_not_scan_dependents(tmp_path):
+    disk = {NOTES: "paid $1,500\n", FR: "x\n"}
+    assert _check(tmp_path, disk, {WORKING_NOTES: "Plain words.\n"}) == []
+
+
+# --- final review 2 B-I2: no citations to the agent's tooling; non-text sources are flagged -----
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        ".tax-advisor/taxcalc_math.py",
+        ".claude/skills/tax-prior-year-review/SKILL.md",
+        ".opencode/agents/tax-advisor.md",
+        ".mcp.json",
+        "opencode.json",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "03_TAX_YEARS/TY_2024/skills/SKILL.md",
+    ],
+)
+def test_citation_to_agent_tooling_blocks(tmp_path, ref):
+    # Probes P4a-d, P10: a figure cited to the agent's own config or skills.
+    problems = _check(tmp_path, {ref: "Refund $12,345 and the limit $3,000\n"}, {NOTES: "Refund $12,345 [S: %s]\n" % ref})
+    assert len(problems) == 1 and "configuration or tooling" in problems[0], problems
+    sources = CLC_SOURCES.replace("limit: [S: %s]" % LIMIT_SRC, "limit: [S: %s]" % ref)
+    problems = _check(tmp_path, {ref: "the limit $3,000\n"}, {SHEET_2024: _calc_sheet(_clc_row(sources=sources))})
+    assert len(problems) == 1 and "C-2024-01 input limit" in problems[0] and "configuration or tooling" in problems[0], problems
+
+
+def test_readiness_marks_values_cited_to_files_checked_for_existence_only(tmp_path):
+    pdf = "03_TAX_YEARS/TY_2024/W2s/w2.pdf"
+    (tmp_path / "03_TAX_YEARS/TY_2024/W2s").mkdir(parents=True)
+    (tmp_path / pdf).write_bytes(b"%PDF\xff\xfe")
+    disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT, WORKING_NOTES: "Wages $90,000 [S: %s box 1]\n" % pdf}
+    unlisted = _check(tmp_path, disk, {CHECKLIST: READY_CHECKLIST})
+    assert len(unlisted) == 1 and unlisted[0].endswith(
+        "add '- $90,000 [S: %s] — checked for existence only — verify the value yourself' there" % pdf
+    ), unlisted
+    bare = READY_CHECKLIST.replace("- 0 [S: %s]\n" % B_SRC, "- 0 [S: %s]\n- $90,000 [S: %s box 1]\n" % (B_SRC, pdf))
+    problems = _check(tmp_path, disk, {CHECKLIST: bare})
+    assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":10: ") and "existence" in problems[0], problems
+    marked = bare.replace("box 1]\n", "box 1] — checked for existence only — verify the value yourself\n")
+    assert _check(tmp_path, disk, {CHECKLIST: marked}) == []
+
+
+# --- final review 2 B-I3: records tables the checks can't read are blocked ---------------------
+
+
+def test_record_table_without_a_separator_blocks(tmp_path):
+    # Probe P7b.
+    ledger = "| Year | Opening | Closing |\n| 2023 | 1500 | 1500 |\n| 2024 | 900 | 900 |\n"
+    problems = _check(tmp_path, {}, {LEDGER: ledger})
+    assert problems == [
+        LEDGER + ":1: table has no separator row under its header; unrecognised ledger table; use the ledger format in tax-prior-year-review"
+    ], problems
+
+
+def test_record_table_header_variants_are_ledger_columns(tmp_path):
+    # Probe P7a: "Opening balance"/"Closing balance" are read as Opening/Closing.
+    path = "04_LONG_TERM_RECORDS/OTHER_LEDGER.md"
+    src = "03_TAX_YEARS/TY_2024/Filing/src.md"
+    head = "| Year | Opening balance | **Closing Balance** |\n|---|---|---|\n"
+    bad = head + "| 2023 | 1500 [S: %s] | 1500 [S: %s] |\n| 2024 | 900 [S: %s] | 900 [S: %s] |\n" % (src, src, src, src)
+    problems = _check(tmp_path, {src: "1500 900"}, {path: bad})
+    assert problems == [path + ":4: Opening 900 does not equal the previous row's Closing 1500; write 1500"], problems
+    untraced = head + "| 2023 | 1500 | 900 |\n"
+    assert len(_check(tmp_path, {}, {path: untraced})) == 2
+
+
+@pytest.mark.parametrize("column", ["Carryover", "Carry-forward", "Adjusted basis", "Deduction", "Opening amount"])
+def test_record_table_with_an_unknown_ledger_column_blocks(tmp_path, column):
+    path = "04_LONG_TERM_RECORDS/OTHER_LEDGER.md"
+    text = "| Year | %s |\n|---|---|\n| 2024 | 1500 |\n" % column
+    problems = _check(tmp_path, {}, {path: text})
+    assert problems == [
+        path + ":1: column '%s' is not a ledger column; unrecognised ledger table; use the ledger format in tax-prior-year-review" % column
+    ], problems
+
+
+def test_record_tables_in_the_skill_format_pass_and_other_folders_are_untouched(tmp_path):
+    assert _check(tmp_path, {SHEET_2024: _calc_sheet(_clc_row())}, {LEDGER: "## Capital loss\n\n" + LEDGER_TEXT}) == []
+    assert _check(tmp_path, {}, {"04_LONG_TERM_RECORDS/LOG.md": "| Date | Event |\n|---|---|\n| 2026-01-02 | Rollover |\n"}) == []
+    assert _check(tmp_path, {}, {NOTES: "| a | b |\n| c | d |\n"}) == []
+
+
+# --- final review 2 C-I3: section and regulation numbers are not money ---------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "## Treas. Reg. §1.83-4",
+        "Treas. Reg. 1.83-4 and Treas. Reg. 1.61-2",
+        "Treas. Reg. § 1.83-4(b)",
+        "D.C. Code 1-612.02",
+        "Rev. Proc. 2024-40 sec. 3.01",
+        "Rev. Proc. 2003-41",
+        "§1.6081-4",
+        "section 3.02 of the notice",
+        "Reg. 1.83",
+        "26 CFR 1.83",
+        "per Pub. 17.01",
+        "Rev. Rul. 12.34",
+    ],
+)
+def test_section_and_regulation_numbers_are_not_money(text):
+    assert scan_values(text) == []
+
+
+@pytest.mark.parametrize("text", ["paid 1.83 in fees", "Reg. fee $1.83", "Code 1,612.02", "fee 12.50 then -3"])
+def test_two_decimal_money_still_needs_a_trace(text):
+    assert len(scan_values(text)) >= 1
+
+
+def test_transcript_research_note_with_a_regulation_citation_passes(tmp_path):
+    # The published transcripts: "1.83 has no calculation tag" made the agent drop the §1.83-4 citation.
+    text = "## Treas. Reg. §1.83-4\n\nBasis includes the amount taxed as wages [S: https://www.ecfr.gov/current/title-26/section-1.83-4].\n"
+    assert _check(tmp_path, {}, {"02_RESEARCH/LAW_REFRESH_CURRENT.md": text}) == []
+    ledger = "| Authority | Link |\n|---|---|\n| Treas. Reg. 1.83-4 | https://www.ecfr.gov/current/title-26/section-1.83-4 |\n"
+    assert _check(tmp_path, {}, {SOURCE_LEDGER_PATH: ledger}) == []

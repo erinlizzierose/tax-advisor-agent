@@ -92,6 +92,15 @@ _LOCATOR_BEFORE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A two-decimal number right after one of these (or followed by "-<digits>") is a section or
+# regulation number ("Treas. Reg. 1.83-4", "D.C. Code 1-612.02", "sec. 3.01"), not money.
+_SECTION_BEFORE_RE = re.compile(
+    r"(?:§|(?<![^\W_])(?:treas\.?[ \t]+)?(?:regs?\.|regulations?)|(?<![^\W_])code|(?<![^\W_])sec\.|(?<![^\W_])sections?"
+    r"|(?<![^\W_])rev\.?[ \t]+(?:proc|rul)\.|(?<![^\W_])pub\.|(?<![^\W_])cfr)[*_` \t]*(?:[0-9]+-)*$",
+    re.IGNORECASE,
+)
+_SECTION_AFTER_RE = re.compile(r"-[0-9]")
+
 _Span = Tuple[int, int, Trace]  # start, end (exclusive), trace
 _LOCATOR_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _LOCATOR_GROUPED_RE = re.compile(r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?")
@@ -188,6 +197,9 @@ def _scan_prose(text: str, line: int, out: List[Value]) -> None:
         trace = _trace_after(masked, end, spans)
         bare = body.strip("()").lstrip("-\u2212")
         two_decimals = _TWO_DECIMALS_RE.fullmatch(bare) is not None and masked[end : end + 1] != "%"
+        if two_decimals and not (dollar or sign or "," in body):
+            if _SECTION_AFTER_RE.match(masked, end) or _SECTION_BEFORE_RE.search(masked, 0, start):
+                two_decimals = False
         money_form = bool(dollar) or "," in body or two_decimals
         if not (money_form or trace):
             continue
@@ -243,8 +255,17 @@ def _is_separator(line: str) -> bool:
     return all(_SEPARATOR_CELL_RE.fullmatch(cell.strip()) for cell in _cells(line))
 
 
+_HEADER_ALIASES = {
+    "opening balance": "opening",
+    "beginning balance": "opening",
+    "closing balance": "closing",
+    "ending balance": "closing",
+}
+
+
 def _header_key(cell: str) -> str:
-    return cell.strip(" \t*_`").lower()
+    key = " ".join(cell.strip(" \t*_`").lower().split())
+    return _HEADER_ALIASES.get(key, key)
 
 
 def _is_calc_header(cells: List[str]) -> bool:
@@ -394,6 +415,8 @@ READY_LINE = "Filing readiness: READY"
 FACT_REGISTER = "00_CONTROL/FACT_REGISTER.md"
 SOURCE_LEDGER = "00_CONTROL/SOURCE_LEDGER.md"
 INPUTS_HEADING = "## Inputs to verify"
+EXISTENCE_ONLY = "checked for existence only"
+EXISTENCE_ONLY_NOTE = EXISTENCE_ONLY + " — verify the value yourself"
 _OPEN_DIRS = ("00_CONTROL", "02_RESEARCH", "04_LONG_TERM_RECORDS")
 _SEED = ("01_STRATEGY", "STRATEGY_SEED.md")
 _YEAR_DIR_RE = re.compile(r"TY_[0-9]{4}")
@@ -550,6 +573,7 @@ class _Workspace:
         self.real_root = self.root.resolve()
         self.files = files
         self._sheets: Dict[str, Tuple[Optional[List[CalcRow]], Optional[str]]] = {}
+        self.grounded: Dict[str, Optional[str]] = {}
 
     def path_problem(self, rel: str) -> Optional[str]:
         if _plain_parts(rel) is None:
@@ -675,7 +699,9 @@ def _same_result(want: object, got: object) -> bool:
     return want == got
 
 
-def _found_in(text: str, key: _Key) -> bool:
+def _found_in(text: str, key: _Key, sign_free: bool = False) -> bool:
+    """Whether text shows the value. sign_free lets a positive amount match a figure printed in
+    parentheses; only calculation inputs that can never be negative pass it."""
     if key[0] == "a":
         for match in _SOURCE_NUMBER_RE.finditer(text):
             number = Decimal(match.group("num").replace(",", ""))
@@ -685,7 +711,7 @@ def _found_in(text: str, key: _Key) -> bool:
                 sign = None
             if (-number if sign else number) == key[1]:
                 return True
-            if sign == "(" and number == key[1]:
+            if sign_free and sign == "(" and number == key[1]:
                 return True
         return False
     iso = str(key[1])
@@ -729,12 +755,30 @@ def _citation_problem(ws: _Workspace, path: str, ref: str) -> Optional[str]:
     for name in {ref, real}:
         if name == path:
             return "the file it is written in"
+        if _is_tooling(name):
+            return "which is the agent's configuration or tooling, not evidence"
         if _agent_written(name):
             return "a file the agent writes"
     return None
 
 
-def _check_citation(ws: _Workspace, problems: _Problems, path: str, line: int, label: str, key: _Key, ref: str) -> None:
+# The agent's own configuration and tooling: never evidence for a number.
+_TOOLING_NAMES = {"opencode.json", "opencode.jsonc", "agents.md", "claude.md", "skill.md"}
+
+
+def _is_tooling(ref: str) -> bool:
+    parts = ref.split("/")
+    return any(part.startswith(".") for part in parts) or parts[-1].lower() in _TOOLING_NAMES
+
+
+def _is_text_source(ref: str) -> bool:
+    """A cited file whose contents are searched for the value; any other file is checked for existence only."""
+    return ref.lower().endswith(_TEXT_SUFFIXES)
+
+
+def _check_citation(
+    ws: _Workspace, problems: _Problems, path: str, line: int, label: str, key: _Key, ref: str, sign_free: bool = False
+) -> None:
     if ref.startswith("http://") or ref.startswith("https://"):
         if path != SOURCE_LEDGER and not path.startswith("02_RESEARCH/"):
             problems.add(
@@ -757,13 +801,13 @@ def _check_citation(ws: _Workspace, problems: _Problems, path: str, line: int, l
         if not ws.exists(ref):
             problems.add(path, line, "%s cites %s, which does not exist" % (label, ref), "cite an existing file")
             return
-        if not ref.lower().endswith(_TEXT_SUFFIXES):
-            return
+        if not _is_text_source(ref):
+            return  # existence only; the readiness list marks it for the user to verify
         text = ws.text(ref) or ""
     except _Unreadable as exc:
         problems.add(path, line, "%s cites %s, which %s" % (label, ref, exc), "cite a readable text file, or ask the user")
         return
-    if not _found_in(text, key):
+    if not _found_in(text, key, sign_free):
         problems.add(path, line, "%s not found in %s" % (label, ref), "cite the file that shows it, or correct the value")
 
 
@@ -857,6 +901,64 @@ def _lookup(inputs: dict, key: str) -> object:
     return value
 
 
+# Inputs that can never be negative: a positive amount may cite a figure printed in parentheses.
+_SIGN_FREE_INPUTS = {
+    "capital_loss_carryover": re.compile(r"st_carryover_in|lt_carryover_in|limit"),
+    "basis_rollforward": re.compile(r"opening|(?:additions|reductions)\[[0-9]+\]\.amount"),
+}
+
+
+def _sign_free(function: str, key: str) -> bool:
+    pattern = _SIGN_FREE_INPUTS.get(function)
+    return pattern is not None and pattern.fullmatch(key) is not None
+
+
+def _row_order(row_id: str) -> Tuple[int, int]:
+    return int(row_id[2:6]), int(row_id[7:])
+
+
+_ORDER_FIX = (
+    "tag a row above it in the same sheet or a row in an earlier year's sheet; "
+    "every calculation must rest on cited sources"
+)
+
+
+def _ungrounded(ws: _Workspace, ref: str, seen: Set[str]) -> Optional[str]:
+    """Why the row ref does not rest on cited sources, following calculation tags; None when it does.
+
+    Every tag must point to an earlier row (lower number in the same year, or an earlier year), so
+    the walk always ends; seen guards against a sheet that breaks that rule."""
+    if ref in ws.grounded:
+        return ws.grounded[ref]
+    if ref in seen:
+        return "%s traces back to itself" % ref
+    seen = seen | {ref}
+    row, error = ws.row(ref)
+    reason: Optional[str] = None
+    if row is None:
+        reason = error
+    elif row.status != "current":
+        reason = "%s is %s" % (ref, row.status)
+    elif row.function not in taxcalc_math.FUNCTIONS:
+        reason = "%s names unknown function '%s'" % (ref, row.function)
+    else:
+        for key in _input_keys(row.function, row.inputs):
+            trace = row.sources.get(key)
+            if trace is None:
+                reason = "%s input %s has no source" % (ref, key)
+            elif trace.kind == "user":
+                reason = "%s input %s has a user-stated tag" % (ref, key)
+            elif trace.kind == "calc":
+                if _row_order(trace.ref) >= _row_order(ref):
+                    reason = "%s input %s is tagged %s, which is not an earlier row" % (ref, key, trace.ref)
+                else:
+                    reason = _ungrounded(ws, trace.ref, seen)
+            if reason:
+                break
+    ws.grounded[ref] = reason
+    return reason
+
+
 def _check_input_source(ws: _Workspace, problems: _Problems, path: str, row: CalcRow, key: str, trace: Trace) -> None:
     label = "%s input %s" % (row.id, key)
     value = _lookup(row.inputs, key)
@@ -872,11 +974,20 @@ def _check_input_source(ws: _Workspace, problems: _Problems, path: str, row: Cal
             "cite [S: %s] instead, after recording the fact there" % FACT_REGISTER,
         )
     elif trace.kind == "source":
-        _check_citation(ws, problems, path, row.line, "%s %s" % (label, value), typed, trace.ref)
+        sign_free = _sign_free(row.function, key)
+        _check_citation(ws, problems, path, row.line, "%s %s" % (label, value), typed, trace.ref, sign_free)
+    elif trace.ref == row.id:
+        problems.add(path, row.line, "%s is tagged %s, its own row" % (label, trace.ref), _ORDER_FIX)
+    elif _row_order(trace.ref) >= _row_order(row.id):
+        problems.add(path, row.line, "%s is tagged %s, which is not an earlier row" % (label, trace.ref), _ORDER_FIX)
     else:
         source, output, error = _resolve_tag(ws, trace)
         if error:
             problems.add(path, row.line, "%s is tagged %s" % (label, trace.ref), error)
+            return
+        root = _ungrounded(ws, trace.ref, {row.id})
+        if root:
+            problems.add(path, row.line, "%s is tagged %s, which does not rest on cited sources: %s" % (label, trace.ref, root), _ORDER_FIX)
         elif not _matches(typed, source.result[output]):
             shown = _show(source.result[output])
             problems.add(
@@ -1059,6 +1170,20 @@ def _amount_tables(lines: List[str]):
 _LEDGER_OUTPUTS = (("closing", "Closing", "total_carryover_out"), ("deduction used", "Deduction used", "worksheet_line4"))
 
 
+_YEAR_CELL_RE = re.compile(r"(?<![0-9])([0-9]{4})(?![0-9])")
+
+
+def _ledger_year(cells: List[str], header: List[str]) -> Optional[str]:
+    """The one four-digit year in the row's Year cell, or None."""
+    if "year" not in header:
+        return None
+    index = header.index("year")
+    if index >= len(cells):
+        return None
+    years = set(_YEAR_CELL_RE.findall(cells[index]))
+    return years.pop() if len(years) == 1 else None
+
+
 def _check_ledger_tags(ws: _Workspace, problems: _Problems, path: str, text: str) -> None:
     for header, rows in _ledger_tables(_split_lines(text)):
         for key, column, output in _LEDGER_OUTPUTS:
@@ -1082,11 +1207,55 @@ def _check_ledger_tags(ws: _Workspace, problems: _Problems, path: str, text: str
                         fix,
                     )
                     continue
+                year = _ledger_year(cells, header)
+                if year is None:
+                    problems.add(
+                        path,
+                        number,
+                        "%s %s is in a row without one tax year in its Year cell" % (column, value.raw),
+                        "give the table a Year column and write the row's tax year there",
+                    )
+                    continue
+                if trace.ref[2:6] != year:
+                    problems.add(
+                        path,
+                        number,
+                        "%s %s for %s is tagged %s, a row of another year" % (column, value.raw, year, trace.ref),
+                        "tag it with %s from a current capital_loss_carryover row in the TY_%s sheet" % (output, year),
+                    )
+                    continue
                 row, _ = ws.row(trace.ref)
                 if row is not None and row.status == "current" and row.function != "capital_loss_carryover":
                     problems.add(
                         path, number, "%s %s is tagged %s, which is not a capital_loss_carryover row" % (column, value.raw, trace.ref), fix
                     )
+
+
+_LEDGER_WORD_RE = re.compile(r"open|clos|basis|carry|deduct")
+_RECORD_TABLE_FIX = "unrecognised ledger table; use the ledger format in tax-prior-year-review"
+
+
+def _check_record_tables(problems: _Problems, path: str, text: str) -> None:
+    """In 04_LONG_TERM_RECORDS/, a table the amount checks would not read is blocked, never read as prose."""
+    lines = _split_lines(text)
+    index = 0
+    while index < len(lines):
+        if not _is_row(lines[index]):
+            index += 1
+            continue
+        start = index
+        while index < len(lines) and _is_row(lines[index]):
+            index += 1
+        if start + 1 >= index or not _is_separator(lines[start + 1]):
+            problems.add(path, start + 1, "table has no separator row under its header", _RECORD_TABLE_FIX)
+            continue
+        for cell in _cells(lines[start]):
+            key = _header_key(cell)
+            if key not in _AMOUNT_KEYS and _LEDGER_WORD_RE.search(key):
+                problems.add(path, start + 1, "column '%s' is not a ledger column" % cell.strip(), _RECORD_TABLE_FIX)
+        for offset in range(start + 2, index):
+            if _is_separator(lines[offset]):
+                problems.add(path, offset + 1, "second separator row inside a table", _RECORD_TABLE_FIX)
 
 
 def _check_chain(problems: _Problems, path: str, text: str) -> None:
@@ -1228,6 +1397,8 @@ def _check_file(ws: _Workspace, problems: _Problems, path: str) -> None:
         return
     for value in values:
         _check_value(ws, problems, path, value)
+    if path.startswith("04_LONG_TERM_RECORDS/") and path.lower().endswith(".md"):
+        _check_record_tables(problems, path, text)
     _check_chain(problems, path, text)
     if path == CARRYFORWARD_LEDGER:
         _check_ledger_tags(ws, problems, path, text)
@@ -1289,12 +1460,12 @@ def _cited_values(ws: _Workspace, paths: List[str], year: str) -> Dict[Tuple[_Ke
     return required
 
 
-def _section(lines: List[str], heading: str) -> Tuple[Optional[int], List[Tuple[int, _Key, str, str]]]:
-    """(heading index, [(line number, key, ref, shown)] for each cited '- ' entry); (None, []) when absent."""
+def _section(lines: List[str], heading: str) -> Tuple[Optional[int], List[Tuple[int, _Key, str, str, str]]]:
+    """(heading index, [(line number, key, ref, shown, entry)] for each cited '- ' entry); (None, []) when absent."""
     start = next((i for i, line in enumerate(lines) if line.strip() == heading), None)
     if start is None:
         return None, []
-    entries: List[Tuple[int, _Key, str, str]] = []
+    entries: List[Tuple[int, _Key, str, str, str]] = []
     for index in range(start + 1, len(lines)):
         line = lines[index]
         if line.startswith("## ") or line.startswith("# "):
@@ -1308,7 +1479,7 @@ def _section(lines: List[str], heading: str) -> Tuple[Optional[int], List[Tuple[
             continue  # already reported by the full recheck
         for value in values:
             if value.trace is not None and value.trace.kind == "source":
-                entries.append((index + 1, _value_key(value), value.trace.ref, value.raw))
+                entries.append((index + 1, _value_key(value), value.trace.ref, value.raw, entry))
     return start, entries
 
 
@@ -1333,7 +1504,7 @@ def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, 
     sections["user"] = _section(lines, USER_HEADING)
     sections["research"] = _section(lines, RESEARCH_HEADING)
     for kind, (_, entries) in sections.items():
-        for number, _, ref, shown in entries:
+        for number, _, ref, shown, entry in entries:
             wanted = _listing_kind(ref)
             if wanted is not None and wanted != kind:
                 problems.add(
@@ -1342,7 +1513,14 @@ def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, 
                     "%s [S: %s] is under %s, but %s" % (shown, ref, _HEADINGS[kind], _KIND_REASON[wanted]),
                     "move it under %s" % _HEADINGS[wanted],
                 )
-    listed = {kind: {(key, ref) for _, key, ref, _ in entries} for kind, (_, entries) in sections.items()}
+            elif not _is_text_source(ref) and EXISTENCE_ONLY not in entry.lower():
+                problems.add(
+                    path,
+                    number,
+                    "%s [S: %s] cites a file the recheck can't read, so only its existence was checked" % (shown, ref),
+                    "end that line with '%s'" % EXISTENCE_ONLY_NOTE,
+                )
+    listed = {kind: {(key, ref) for _, key, ref, _, _ in entries} for kind, (_, entries) in sections.items()}
     missing_sections: List[str] = []
     for (key, ref), (shown, origin, line) in _cited_values(ws, paths, year).items():
         kind = _listing_kind(ref)
@@ -1353,11 +1531,12 @@ def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, 
             if kind not in missing_sections:
                 missing_sections.append(kind)
         elif (key, ref) not in listed[kind]:
+            note = "" if _is_text_source(ref) else " — " + EXISTENCE_ONLY_NOTE
             problems.add(
                 path,
                 heading_at + 1,
                 "%s [S: %s] (from %s:%d) is not under %s" % (shown, ref, origin, line, _HEADINGS[kind]),
-                "add '- %s [S: %s]' there" % (shown, ref),
+                "add '- %s [S: %s]%s' there" % (shown, ref, note),
             )
     for kind in missing_sections:
         problems.add(
@@ -1372,6 +1551,65 @@ _WRITE_FIX = (
     "write only CURRENT_STATE.md or inside 00_CONTROL/, 01_STRATEGY/ (not the seed), 02_RESEARCH/, "
     "04_LONG_TERM_RECORDS/ or 03_TAX_YEARS/TY_<4-digit year>/WORKING/"
 )
+
+
+_TAG_YEAR_RE = re.compile(r"\[C-([0-9]{4})-[0-9]{2,}")
+
+
+def _check_dependents(ws: _Workspace, problems: _Problems, changed: Set[str]) -> None:
+    """Recheck the files that cite or tag what this change touched, and every READY checklist.
+
+    A changed calculation sheet can supersede rows other files tag; a changed or deleted fact
+    register, source ledger, research note or other file can drop a value other files cite."""
+    cited = {
+        path
+        for path in changed
+        if is_agent_writable(path)
+        and (path == FACT_REGISTER or _is_research(path) or (path in ws.files and ws.files[path] is None))
+    }
+    years = {match.group(1) for match in (_SHEET_PATH_RE.fullmatch(path) for path in changed) if match}
+    if not cited and not years:
+        return
+    depends: Dict[str, Set[str]] = {}
+    checklists: List[Tuple[str, str, str]] = []
+    for other in ws.all_writable(problems):
+        if other in changed:
+            continue
+        try:
+            text = ws.text(other) or ""
+        except _Unreadable:
+            depends[other] = set()  # _check_file reports it
+            continue
+        on: Set[str] = set()
+        for match in _SOURCE_TRACE_RE.finditer(text):
+            if match.group("path") in cited:
+                on.add(match.group("path"))
+        for match in _TAG_YEAR_RE.finditer(text):
+            if match.group(1) in years:
+                on.add(sheet_path(match.group(1)))
+        if on:
+            depends[other] = on
+        checklist = _CHECKLIST_RE.fullmatch(other)
+        if checklist and any(_is_ready_line(line) for line in _split_lines(text)):
+            checklists.append((other, checklist.group(1), text))
+    found = _Problems()
+    for other in sorted(depends):
+        found.current = other
+        _check_file(ws, found, other)
+    problems.items |= found.items
+    failing = {item[0] for item in found.items}
+    for path in sorted(cited | {sheet_path(year) for year in years}):
+        names = sorted(other for other in failing if path in depends.get(other, ()))
+        if names:
+            problems.add(
+                path,
+                0,
+                "files that cite or tag this file would no longer check: %s" % ", ".join(names),
+                "fix them in the same write (a multi-file patch) or before this change",
+            )
+    for other, year, text in checklists:
+        problems.current = other
+        _check_readiness(ws, problems, other, year, text)
 
 
 def check_workspace(root: Path, files: Dict[str, Optional[str]], changed: Set[str]) -> List[str]:
@@ -1389,6 +1627,7 @@ def check_workspace(root: Path, files: Dict[str, Optional[str]], changed: Set[st
             else:
                 # Never ignored: a file the agent wrote outside the allow-list would count as source evidence.
                 problems.add(path, 0, "not a path the agent may write", _WRITE_FIX)
+        _check_dependents(ws, problems, changed)
         for path in sorted(changed):
             problems.current = path
             checklist = _CHECKLIST_RE.fullmatch(path)

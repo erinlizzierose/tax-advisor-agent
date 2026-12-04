@@ -1,5 +1,6 @@
 import ast
 import re
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -614,6 +615,25 @@ def test_deadline_7503_day_depends_on_the_listed_holidays():
     on_time = _deadline("2023-04-17", "2023-04-15")
     assert on_time["status"] == "computed"
     assert on_time["deemed_filing_date"] == "2023-04-17"
+
+
+def test_deadline_7503_shift_is_capped_at_five_days():
+    # Re-review A N2: a long made-up holiday list must not turn a late return into a timely one
+    start = date(2023, 4, 17)
+    many = [{"date": (start + timedelta(days=i)).isoformat(), "name": "Made-up %d" % i} for i in range(200)]
+    late = _deadline("2023-11-02", "2023-04-15", [], many)
+    assert late["status"] == "needs_review" and late["final_deadline"] == ""
+    # Saturday 15th, holidays Monday to Wednesday: Thursday the 20th is 5 days on, still timely
+    three = many[:3]
+    on_time = _deadline("2023-04-20", "2023-04-15", [], three)
+    assert on_time["status"] == "computed" and on_time["deemed_filing_date"] == "2023-04-20"
+    # Four holidays push it to Friday the 21st, 6 days on: review
+    assert _deadline("2023-04-21", "2023-04-15", [], many[:4])["status"] == "needs_review"
+    # The same cap applies to the final deadline's roll
+    final_many = [{"date": (date(2026, 4, 15) + timedelta(days=i)).isoformat(), "name": "x"} for i in range(10)]
+    capped = _deadline("2023-03-01", "2023-04-15", [], final_many)
+    assert capped["unadjusted_deadline"] == "2026-04-15"
+    assert capped["status"] == "needs_review" and capped["final_deadline"] == ""
 
 
 def test_deadline_filed_on_a_weekend_before_the_7503_day_needs_review():
