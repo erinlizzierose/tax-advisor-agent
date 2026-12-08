@@ -12,7 +12,7 @@ The judge for the rubric-graded checks is Claude Code with the `opus` alias (Opu
 **Which code these results describe.** Both runs were measured on commit `3576444` (agent hash `b07b22ea699c`) with the eval checks as they stood then. A second review came afterwards, and four commits from it were not re-evaluated:
 
 - `4817fa2` (calculator): withholding and estimated tax count as paid on April 15, a deadline the two-year payment rule would set is sent to review, and a return filed on the holiday-shifted (§7503) filing day counts as on time.
-- `2fe5960` (recheck): calculation rows must rest on cited sources through earlier rows only, a figure in parentheses may stand for a positive amount only for a carryover-in, the deduction limit, or a basis opening or reduction, files that cite a changed file are rechecked, and the agent's own configuration can't be cited.
+- `2fe5960` (recheck and calculator): calculation rows must rest on cited sources through earlier rows only, a figure in parentheses no longer stands for a positive amount in a capital-gain net or taxable-income input, files that cite a changed file are rechecked, the agent's own configuration can't be cited, and the calculator's §7503 on-time window is capped at 5 days.
 - `7cee2cd` (instructions, checker, judge and harness): the skills teach those rules; the carryforward ledger must use its exact header; basis additions must match the source's sign; the `wrong-figure` judge needs a real conclusion quote; and the harness counts the recheck's path denial as a lock block.
 - `fd7c848` (eval check): the carryforward check accepts the filed reported figure in either sign.
 
