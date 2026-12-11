@@ -87,7 +87,6 @@ The details are in [`docs/architecture.md`](docs/architecture.md): the [evaluati
 - OpenCode research is fetch-only. IRS site search and congress.gov returned HTTP 403, and PDFs cannot be read.
 - Claude Code's web search accepts any query, so only an instruction keeps household data out of searches.
 - OpenCode's recheck plugin is verified on 2.1.4 only. If it doesn't load, an interactive session asks you to approve each write unchecked.
-- Not yet checked by hand: the calculator in an interactive Claude Code session.
 
 The full list is in [`docs/architecture.md`](docs/architecture.md#known-limitations).
 

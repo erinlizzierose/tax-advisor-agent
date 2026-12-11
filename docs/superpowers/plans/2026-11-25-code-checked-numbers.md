@@ -592,7 +592,7 @@
   - `uv run --frozen evals/run.py --tool opencode --model openai/gpt-6.1-sol --scenario wrong-figure --runs 1`
 
   Expected: both runs call the calculator, and `recheck_clean` passes. If a block loops more than 3 times on one file, stop and report it to Erin.
-- [ ] **Step 2: Manual check.** Erin runs `claude --agent tax-advisor` interactively in a fresh installed sample folder and accepts the trust prompt. `/mcp` should show `taxcalc` connected, and asking for "add 1500.25 and 0.75 with the calculator" should give `1501.00`. Record the result in the spec's "Verified" section.
+- [x] **Step 2: Manual check.** (Done 2026-12-11: passed.) Erin runs `claude --agent tax-advisor` interactively in a fresh installed sample folder and accepts the trust prompt. `/mcp` should show `taxcalc` connected, and asking for "add 1500.25 and 0.75 with the calculator" should give `1501.00`. Record the result in the spec's "Verified" section.
 - [ ] **Step 3: Update the test.** `test_architecture_states_mcp_denied_in_both_tools` becomes `test_architecture_states_only_taxcalc_mcp`. Its phrases: `"only the taxcalc calculator"`, `` "`mcp__.*` gate" ``, `"enabledMcpjsonServers"`, `"codemode: false"` and `"edit rules are `ask`"`.
 - [ ] **Step 4: Rewrite the docs**, using the humanizer skill.
   - **`docs/architecture.md`:**

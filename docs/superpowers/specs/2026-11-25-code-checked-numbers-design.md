@@ -147,7 +147,7 @@ Throwaway tests used the real `tax-advisor` agent, set up the way the eval harne
      - the agent rule says "if the calculator is not available, do not compute; do a non-numeric step and check again";
      - the recheck blocks wrong numbers regardless.
    - **Test:** an eval check that the calculator is called for every calculation row. As built, the check is weaker: each scenario that involves calculations needs at least one completed calculator call (see `evals/results/SUMMARY.md`).
-6. **Not yet checked by hand (as of 2026-12-01):** whether `taxcalc` loads in an interactive Claude Code session after the workspace trust prompt. The manual check (`/mcp` shows `taxcalc` connected, and the calculator adds 1500.25 and 0.75 to `1501.00`) is still pending.
+6. **Checked by hand (2026-12-11): `taxcalc` loads in an interactive Claude Code session.** In a freshly installed sample folder, after the workspace trust prompt, plain `claude` started the `tax-advisor` agent; asked to add 1500.25 and 0.75 with the calculator, it called `taxcalc` and got `1501.00`, and it didn't record the test figure in a calculation sheet because no tax year applied.
 7. **Side finding: the harness isolation holds.** Hand-built test environments that kept `OPENCODE_CONFIG` loaded OpenChamber's plugins. The eval harness already strips that variable, and a rerun without it confirmed those plugins don't load. Evals were not affected.
 
 ## Phasing (for speed)

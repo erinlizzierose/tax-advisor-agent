@@ -194,7 +194,6 @@ Before publishing, several agents reviewed the code adversarially, followed by t
 - **`refund_deadline` covers calendar-year individual returns only.** It rejects a due date that isn't April 15, so fiscal-year returns are unsupported. It checks only the month and day; that the year follows the tax year rests on the agent and its citation.
 - **The OpenCode plugin depends on V2 hook behavior verified on 2.1.4 only.** If a later version changes the `evaluate` or `execute.after` events, the `ask` fallback means unattended writes are rejected rather than written unchecked, but an interactive user who approves the prompt writes without a recheck. The same is true if the plugin fails to load.
 - **The post-write checks can't undo a write.** Claude Code reports a mismatch once and the next unrelated write goes through; OpenCode blocks further writes until the file is fixed.
-- **Interactive Claude Code with the calculator is not yet verified by hand.** Whether `taxcalc` connects in an interactive `claude` session after the workspace trust prompt has only been checked in non-interactive runs so far.
 
 ## Verified against docs (2026-10-27)
 
