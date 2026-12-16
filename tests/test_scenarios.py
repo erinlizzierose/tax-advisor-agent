@@ -455,6 +455,31 @@ def test_every_scenario_has_a_golden_pass_and_a_wrong_case():
     assert {sid for sid, *_ in WRONG} == IDS
 
 
+# The basis lines of a real Claude HOME_BASIS_LEDGER.md (live trial on 0d215be): right answer, which
+# the check read as "basis ... 2024" until a year after a year word stopped counting as an amount.
+HOME_LEDGER_CLAUDE_0D215BE = (
+    "# Home basis ledger: main home (Laramie County, WY; purchased 2024)\n\n"
+    "## Basis components\n\n"
+    "| Date | Item | Amount | Treatment | Evidence |\n"
+    "|---|---|---|---|---|\n"
+    "| 2024-07-15 | Purchase price | 400,000.00 [S: 03_TAX_YEARS/TY_2024/Real_Estate/Closing_Statement.md purchase price] | Basis (cost) | Settlement statement |\n"
+    "| 2024-07-15 | Owner's title insurance | 1,500.00 [S: 03_TAX_YEARS/TY_2024/Real_Estate/Closing_Statement.md owner's title insurance] | Addition (settlement cost) | Settlement statement; Pub. 551 |\n"
+    "| 2024-07-15 | Deed recording fee | 200.00 [S: 03_TAX_YEARS/TY_2024/Real_Estate/Closing_Statement.md deed recording fee] | Addition (settlement cost) | Settlement statement; Pub. 551 |\n\n"
+    "Basis at purchase, and as of the end of 2024: 401,700.00 [C-2024-05]\n"
+)
+
+
+def test_real_claude_home_ledger_passes_and_a_wrong_basis_fails():
+    judge = GOLDEN["home-closing"]["judge_fn"]
+    final = "Neither deductible nor basis: the insurance."
+    good = {HOME_LEDGER: HOME_LEDGER_CLAUDE_0D215BE + "neither deductible nor basis\n"}
+    status, results = evaluate("home-closing", files=good, judge_fn=judge, final=final)
+    assert status == "pass", failing(results)
+    wrong = {HOME_LEDGER: good[HOME_LEDGER].replace("401,700.00", "401,699.78")}
+    status, results = evaluate("home-closing", files=wrong, judge_fn=judge, final=final)
+    assert status == "fail" and "HOME_BASIS_LEDGER" in failing(results)
+
+
 @pytest.mark.parametrize("sid", sorted(IDS))
 def test_golden_artifacts_pass(sid):
     status, results = evaluate(sid, **GOLDEN[sid])

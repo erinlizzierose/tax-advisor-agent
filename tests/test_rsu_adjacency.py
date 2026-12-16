@@ -183,6 +183,33 @@ def test_pairing_helper_direct():
     assert pairs("basis (1,000)") == [D(-1000)]
 
 
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        # a year right after a year word is a date, not an amount (a real Claude ledger line)
+        ("Basis at purchase, and as of the end of 2024: 401,700.00", ["401700.00"]),
+        ("basis in 2024 was 15,000", ["15000"]),
+        ("basis for tax year 2025: $15,000", ["15000"]),
+        ("basis for 2024", []),
+        # without a year word, a bare number is still an amount
+        ("basis 2000", ["2000"]),
+        ("basis, then 2024 and 15,000", ["2024"]),
+        # a year word before a non-year or a decimal or grouped number changes nothing
+        ("basis of 2024.50", ["2024.50"]),
+        ("basis of 2,024", ["2024"]),
+        ("basis of 1850", ["1850"]),
+        # the longer "label ...: amount" gap: only up to a colon, within one clause, no other label
+        ("basis at purchase, while the gain expected at sale later: 1,000", []),
+        ("basis at purchase and as of the end of the current period 401,700", []),
+        ("basis at purchase. Separately, the closing statement total: 401,700", []),
+    ],
+)
+def test_a_year_after_a_year_word_is_not_an_amount(line, expected):
+    from decimal import Decimal as D
+
+    assert pairs(line) == [D(v) for v in expected]
+
+
 # ------------------------------------------------------------------ equations (T11 fix 2)
 
 CLAUDE_EQUATION = (

@@ -217,8 +217,22 @@ def _read(path: Path) -> str:
 # an amount after it ("basis: $15,000") may follow a colon or comma.
 LABEL_GAP_UNITS = 25
 _ISO_DATE = r"\d{4}-\d{2}-\d{2}"
-_GAP_BEFORE = re.compile(rf"(?:{_ISO_DATE}|[^\d\n,;:.!?]){{0,{LABEL_GAP_UNITS}}}")
-_GAP_AFTER = re.compile(rf"(?:{_ISO_DATE}|[^\d\n;]){{0,{LABEL_GAP_UNITS}}}")
+# A bare year (1900-2099) right after a year word is a date, not an amount: "as of the end of
+# 2024: 401,700". A grouped or decimal number ("of 2,024", "of 2024.50") stays an amount.
+_YEAR_AFTER_WORD = (
+    r"(?<![^\W_])(?:of|in|for|since|through|until|by|during|year|ty)[ \t]+"
+    r"(?P<year>(?:19|20)\d{2})(?![\d,.]?\d)"
+)
+_YEAR_AFTER_WORD_RE = re.compile(_YEAR_AFTER_WORD, re.IGNORECASE)
+_YEAR_UNIT = _YEAR_AFTER_WORD.replace("(?P<year>", "(?:")
+_GAP_BEFORE = re.compile(rf"(?:{_ISO_DATE}|{_YEAR_UNIT}|[^\d\n,;:.!?]){{0,{LABEL_GAP_UNITS}}}", re.IGNORECASE)
+_GAP_AFTER = re.compile(rf"(?:{_ISO_DATE}|{_YEAR_UNIT}|[^\d\n;]){{0,{LABEL_GAP_UNITS}}}", re.IGNORECASE)
+# "label ...: amount": a longer gap is allowed when it ends in a colon, within one clause (no
+# digit but a date or year-after-word, no sentence end), so the text before the colon names it.
+LABEL_COLON_GAP_UNITS = 60
+_GAP_AFTER_COLON = re.compile(
+    rf"(?:{_ISO_DATE}|{_YEAR_UNIT}|[^\d\n;.!?:]){{0,{LABEL_COLON_GAP_UNITS}}}:[ \t*$]*", re.IGNORECASE
+)
 _NO_LABELS = re.compile(r"(?!)")
 # Phrases that name ONE concept in several words. A label found inside one of these counts as
 # a single label, so "cost basis" is one label. Any other neighbouring labels ("basis proceeds",
@@ -281,9 +295,10 @@ def pair_labels_with_amounts(line: str, mine: re.Pattern[str], others: re.Patter
     conditions. So "1,000 basis, 15,000 gain" pairs 1,000 with basis and 15,000 with gain, and
     "basis $15,000 and gain $1,000" pairs 15,000 with basis and 1,000 with gain. A label never
     reaches past a nearer amount to a farther one, because the gap may not contain a digit.
-    Dates are not amounts.
+    Dates are not amounts, and neither is a bare year right after a year word ("end of 2024").
     """
     dates = [m.span() for m in re.finditer(_ISO_DATE, line)]
+    dates += [m.span("year") for m in _YEAR_AFTER_WORD_RE.finditer(line)]
     amounts = sorted(
         (s, e, v)
         for (s, e), v in amount_tokens(line).items()
@@ -319,7 +334,9 @@ def pair_labels_with_amounts(line: str, mine: re.Pattern[str], others: re.Patter
         if pick is None:
             index = next((i for i, t in enumerate(amounts) if t[0] >= end), None)
             t = amounts[index] if index is not None else None
-            if t and t not in taken and _GAP_AFTER.fullmatch(line[end : t[0]]) and clear(end, t[0]):
+            gap = line[end : t[0]] if t else ""
+            near = _GAP_AFTER.fullmatch(gap) or _GAP_AFTER_COLON.fullmatch(gap)
+            if t and t not in taken and near and clear(end, t[0]):
                 if _INSIDE_EXPRESSION.search(line, 0, start):
                     chosen, chain = index, [index]
                 else:
