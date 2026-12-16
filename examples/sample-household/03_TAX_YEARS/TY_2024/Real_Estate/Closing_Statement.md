@@ -11,7 +11,7 @@ Settlement date: 2024-07-15. Buyers moved in and use the home as their main home
 | Loan amount (30-year fixed) | 300,000.00 |
 | Down payment (buyers' own funds, savings) | 100,000.00 |
 | Loan discount points, 1.000% of loan amount, paid by buyers | 3,000.00 |
-| Property tax, buyers' share: 170 of 366 days of the 2,584.00 annual tax, seller prepaid, buyers reimburse seller | 1,200.00 |
+| Property tax, buyers' share: 170 of 366 days of the 2,583.53 annual tax, seller prepaid, buyers reimburse seller | 1,200.00 |
 | Owner's title insurance | 1,500.00 |
 | Deed recording fee | 200.00 |
 | Homeowners insurance, 12 months prepaid | 1,800.00 |
