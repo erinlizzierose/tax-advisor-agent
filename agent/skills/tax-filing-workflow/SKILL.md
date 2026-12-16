@@ -117,23 +117,25 @@ Before the return is considered ready, present to the user:
 - post-filing actions;
 - estimated-tax and withholding actions for the next year.
 
-Update `03_TAX_YEARS/TY_YYYY/WORKING/FILING_CHECKLIST.md`. In it, list every value cited in that year's `WORKING/` files (the checklist's own lines outside the lists included), in `04_LONG_TERM_RECORDS/` and in the year's current calculation inputs, one `- <value> [S: <ref> …]` line each, under the heading that matches its citation (see `tax-calculations`):
+Update `03_TAX_YEARS/TY_YYYY/WORKING/FILING_CHECKLIST.md`. In it, list every value cited in that year's `WORKING/` files (the checklist's own lines outside the lists included), in `04_LONG_TERM_RECORDS/`, in the year's current calculation inputs, and every figure cited to that year's documents in any other file you wrote (such as `CURRENT_STATE.md`), one figure per line, under the heading that matches its citation (see `tax-calculations`):
 
-- `## Inputs to verify`: values cited to a source document. Ask the user to tick each line against the document.
+- `## Inputs to verify`: values cited to a source document, written `- [ ] <value> [S: <ref> <locator>]`. The recheck only checks that the document shows the value somewhere. Whether it is the right box or line is for the user to confirm: ask them to check each value at that place in the document. After they confirm a value in the conversation, and only then, change its line to `- [x] <value> [S: <ref> <locator>] [U: YYYY-MM-DD]` with the date they confirmed. Never tick or date a line on your own.
 - `## Stated by the user (no document)`: values cited to `00_CONTROL/FACT_REGISTER.md`. Ask the user to confirm each one.
 - `## Law and research figures`: values cited to `02_RESEARCH/` or `00_CONTROL/SOURCE_LEDGER.md`.
 
 The recheck reads cited values only in text files. For a value cited to a PDF, an image or an export such as OFX or JSON, end its line with `— checked for existence only — verify the value yourself`, and ask the user to check that value with extra care.
 
-While this checklist says READY, a later change to a calculation sheet, the fact register, a research note or a cited file rechecks the whole workspace (see `tax-calculations`), and any write to that year's `WORKING/` files or to `04_LONG_TERM_RECORDS/` rechecks the lists. When you cite a new document value then, add its line here in the same write.
+While this checklist says READY, a later change to a calculation sheet, the fact register, a research note or a cited file rechecks the whole workspace (see `tax-calculations`), and any write to that year's `WORKING/` files or to `04_LONG_TERM_RECORDS/` rechecks the lists. If you cite a new document value then, set the checklist back to not ready and add the value unticked until the user confirms it.
 
-Have the user tick the lists, then ask them to approve proceeding with the final filing package. Silence is not approval. If no one can answer, record the request in `00_CONTROL/OPEN_QUESTIONS.md` and stop at the gate. Only after the user approves, write this line in `FILING_CHECKLIST.md`:
+If no one can answer (a non-interactive run), leave the entries unticked, don't write the READY line, and tell the user which values need their confirmation.
+
+When every document entry is ticked and dated, ask the user to approve proceeding with the final filing package. Silence is not approval. If no one can answer, record the request in `00_CONTROL/OPEN_QUESTIONS.md` and stop at the gate. Only after the user approves, write this line in `FILING_CHECKLIST.md`:
 
 ```markdown
 Filing readiness: READY
 ```
 
-Any form of that line, bold or in a table included, triggers a recheck of the whole workspace and of the three lists. If the recheck blocks the write, fix what it lists and write again. Never claim a return has been filed unless actual submission or acceptance evidence exists, and never claim you filed it yourself.
+Any form of that line, bold or in a table included, triggers a recheck of the whole workspace and of the three lists; an unticked or undated document entry blocks it. If the recheck blocks the write, fix what it lists and write again. Never claim a return has been filed unless actual submission or acceptance evidence exists, and never claim you filed it yourself.
 
 ### Phase F13: Post-filing closeout
 

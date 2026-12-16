@@ -612,8 +612,10 @@ def test_calc_skill_teaches_the_recheck_rules():
     ):
         assert phrase in flat, phrase
     assert "The exact line" not in flat and "Filing readiness: READY" in filing
-    # Ticking comes before approval, and READY only after it.
-    assert filing.index("Have the user tick the lists") < filing.index("Only after the user approves, write this line")
+    # The user's confirmation (tick plus date) comes before approval, and READY only after it.
+    assert filing.index("When every document entry is ticked and dated") < filing.index("Only after the user approves, write this line")
+    for text in (flat, filing):
+        assert "[U: YYYY-MM-DD]" in text and "Never tick" in text and "don't write" in text, text[:80]
 
 
 def test_calc_template_header_exact():

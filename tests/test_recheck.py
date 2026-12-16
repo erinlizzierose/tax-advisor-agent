@@ -362,6 +362,7 @@ def test_module_is_stdlib_only():
         "re",
         "sys",
         "typing",
+        "unicodedata",
         "taxcalc_math",
     }
 
@@ -862,9 +863,9 @@ READY_CHECKLIST = (
     "\n"
     "## Inputs to verify\n"
     "\n"
-    "- 50,000 [S: %s line 15]\n"
-    "- (1,000) [S: %s]\n"
-    "- 0 [S: %s]\n"
+    "- [x] 50,000 [S: %s line 15] [U: 2026-11-20]\n"
+    "- [x] (1,000) [S: %s] [U: 2026-11-20]\n"
+    "- [x] 0 [S: %s] [U: 2026-11-20]\n"
     "\n"
     "## Law and research figures\n"
     "\n"
@@ -877,7 +878,7 @@ RESEARCH_HEADING = "## Law and research figures"
 
 def test_readiness_requires_input_list(tmp_path):
     disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT}
-    missing = READY_CHECKLIST.replace("- 50,000 [S: %s line 15]\n" % F1040, "")
+    missing = READY_CHECKLIST.replace("- [x] 50,000 [S: %s line 15] [U: 2026-11-20]\n" % F1040, "")
     problems = _check(tmp_path, disk, {CHECKLIST: missing})
     assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":5: ") and "50000" in problems[0]
     problems = _check(tmp_path, disk, {CHECKLIST: "Filing readiness: READY\n"})
@@ -913,7 +914,8 @@ def test_readiness_lists_research_figures_in_their_own_section(tmp_path):
 )
 def test_readiness_blocks_a_research_figure_under_inputs(tmp_path, line, wanted):
     disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT, "00_CONTROL/SOURCE_LEDGER.md": "Limit 3,000 [S: https://www.irs.gov/taxtopics/tc409]\n"}
-    wrong = READY_CHECKLIST.replace("- 0 [S: %s]\n" % B_SRC, "- 0 [S: %s]\n%s\n" % (B_SRC, line))
+    zero = "- [x] 0 [S: %s] [U: 2026-11-20]\n" % B_SRC
+    wrong = READY_CHECKLIST.replace(zero, zero + "%s\n" % line)
     problems = _check(tmp_path, disk, {CHECKLIST: wrong})
     assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":10: "), problems
     assert "## Inputs to verify, but it cites research" in problems[0] and problems[0].endswith("move it under " + wanted), problems
@@ -1529,7 +1531,8 @@ def test_readiness_lists_user_stated_values_in_their_own_section(tmp_path):
 def test_readiness_blocks_a_value_in_the_wrong_section(tmp_path):
     disk = _user_stated_disk()
     # A user-stated value listed as an input to tick against a document.
-    wrong = READY_WITH_USER.replace("- 0 [S: %s]\n" % B_SRC, "- 0 [S: %s]\n- 1,500 [S: %s]\n" % (B_SRC, FR))
+    zero = "- [x] 0 [S: %s] [U: 2026-11-20]\n" % B_SRC
+    wrong = READY_WITH_USER.replace(zero, zero + "- 1,500 [S: %s]\n" % FR)
     problems = _check(tmp_path, disk, {CHECKLIST: wrong})
     assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":10: ") and USER_HEADING in problems[0], problems
     # A user-stated value listed among the law and research figures.
@@ -1884,13 +1887,14 @@ def test_readiness_marks_values_cited_to_files_checked_for_existence_only(tmp_pa
     (tmp_path / pdf).write_bytes(b"%PDF\xff\xfe")
     disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT, WORKING_NOTES: "Wages $90,000 [S: %s box 1]\n" % pdf}
     unlisted = _check(tmp_path, disk, {CHECKLIST: READY_CHECKLIST})
-    assert len(unlisted) == 1 and unlisted[0].endswith(
-        "add '- $90,000 [S: %s box 1] — checked for existence only — verify the value yourself' there" % pdf
-    ), unlisted
-    bare = READY_CHECKLIST.replace("- 0 [S: %s]\n" % B_SRC, "- 0 [S: %s]\n- $90,000 [S: %s box 1]\n" % (B_SRC, pdf))
+    assert len(unlisted) == 1 and (
+        "'- [x] $90,000 [S: %s box 1] [U: YYYY-MM-DD] — checked for existence only — verify the value yourself'" % pdf
+    ) in unlisted[0], unlisted
+    zero = "- [x] 0 [S: %s] [U: 2026-11-20]\n" % B_SRC
+    bare = READY_CHECKLIST.replace(zero, zero + "- [x] $90,000 [S: %s box 1] [U: 2026-11-20]\n" % pdf)
     problems = _check(tmp_path, disk, {CHECKLIST: bare})
     assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":10: ") and "existence" in problems[0], problems
-    marked = bare.replace("box 1]\n", "box 1] — checked for existence only — verify the value yourself\n")
+    marked = bare.replace("box 1] [U: 2026-11-20]\n", "box 1] [U: 2026-11-20] — checked for existence only — verify the value yourself\n")
     assert _check(tmp_path, disk, {CHECKLIST: marked}) == []
 
 
