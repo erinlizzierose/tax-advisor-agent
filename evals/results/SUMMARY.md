@@ -9,12 +9,13 @@ The agent with the calculator and the pre-write recheck ran 12 scenarios 3 times
 
 The judge for the rubric-graded checks is Claude Code with the `opus` alias (Opus 5.5) in every run.
 
-**Which code these results describe.** Both runs were measured on commit `3576444` (agent hash `b07b22ea699c`) with the eval checks as they stood then. A second review came afterwards, and four commits from it were not re-evaluated:
+**Which code these results describe.** Both runs were measured on commit `3576444` (agent hash `b07b22ea699c`) with the eval checks as they stood then. A second review and then an outside review came afterwards, and these commits were not re-evaluated:
 
 - `4817fa2` (calculator): withholding and estimated tax count as paid on April 15, a deadline the two-year payment rule would set is sent to review, and a return filed on the holiday-shifted (§7503) filing day counts as on time.
 - `2fe5960` (recheck and calculator): calculation rows must rest on cited sources through earlier rows only, a figure in parentheses no longer stands for a positive amount in a capital-gain net or taxable-income input, files that cite a changed file are rechecked, the agent's own configuration can't be cited, and the calculator's §7503 on-time window is capped at 5 days.
 - `7cee2cd` (instructions, checker, judge and harness): the skills teach those rules; the carryforward ledger must use its exact header; basis additions must match the source's sign; the `wrong-figure` judge needs a real conclusion quote; and the harness counts the recheck's path denial as a lock block.
 - `fd7c848` (eval check): the carryforward check accepts the filed reported figure in either sign.
+- The outside-review fix after `b4fe1ae` (recheck): a CSV value must be one whole cell, a box or line citation verifies only the single value on a table row or `Line N:` line labeled with that box or line, inside the form it names, and anything less certain blocks (other citations are matched against the whole file and rely on the user's tick on the READY list), `$-500` and `12345 dollars` count as money, a tagged row is recomputed when used, and a READY checklist is rechecked after any working-file write and lists each cited box or line separately.
 
 The agent and checker hashes at the branch tip therefore differ from the published rows. These results say how `3576444` performed, not how the current code performs.
 

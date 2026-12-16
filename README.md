@@ -35,9 +35,9 @@ Every fact goes into a file, never just the chat. The full procedure is in the [
 
 ## Numbers are checked in code
 
-Model arithmetic is unreliable, and one wrong carryover carries into every later year. So the agent is told to send every calculation to a calculator installed with it (exact decimals, IRS rounding, and no rates, limits or holidays built in; those are researched and cited), and each result becomes a row in that year's calculation sheet. Before a write lands, a recheck recomputes those rows and blocks any dollar amount that is untraced or doesn't match its row or cited text file. A return can't be marked ready until the agent lists every input taken from a document, for you to tick against the paper.
+Model arithmetic is unreliable, and one wrong carryover carries into every later year. So the agent is told to send every calculation to a calculator installed with it (exact decimals, IRS rounding, and no rates, limits or holidays built in; those are researched and cited), and each result becomes a row in that year's calculation sheet. Before a write lands, a recheck recomputes those rows, including any a written amount is tagged to, and blocks an untraced money amount or one that doesn't match. A box or line citation verifies only the single value on a table row or `Line N:` line with that label, inside the form it names; anything less certain blocks. Other citations match anywhere in the file, and a PDF or image need only exist; for those, your tick on the readiness list is the only check. A return can't be marked ready without that list.
 
-The recheck can't read PDFs or know that a figure you give it is wrong. Catching your wrong figure is the agent's job, tested by the `wrong-figure` eval scenario.
+Catching a wrong figure you give it is the agent's job, not the recheck's, tested by the `wrong-figure` eval scenario.
 
 ## Before you use real documents
 
@@ -58,7 +58,7 @@ For OpenCode, start `opencode` in that folder and switch to the `tax-advisor` ag
 
 ## Results
 
-Each tool ran 12 scenarios, 3 times each, on the agent with the calculator and recheck (commit `3576444`). Every run starts from a fresh copy of the sample household, with no one to answer questions. Four later fixes from a second review (calculator, recheck, instructions, eval checks) haven't been evaluated.
+Each tool ran 12 scenarios, 3 times each, on the agent with the calculator and recheck (commit `3576444`). Every run starts from a fresh copy of the sample household, with no one to answer questions. Five later fixes from two reviews (calculator, recheck, instructions, eval checks) haven't been evaluated.
 
 | Run | Agent model | Agent mistakes | Passed | Right answer the check missed | Lock untested |
 |---|---|---|---|---|---|
@@ -77,7 +77,7 @@ The earlier version, without the calculator, scored 24 / 33 (Opus), 26 / 33 (Son
 
 The evals grade the files the agent writes, not what it says in chat, against an answer key checked against the Internal Revenue Code, regulations and IRS publications. Any change to a protected file fails the run.
 
-The tools enforce the file locks: the agent may write only `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and each year's `WORKING/` folder, with no shell, no sub-agents and no reads outside the workspace. Over MCP it can reach only its own calculator, and every write passes the recheck. The approval gates, research labels, calculator use and keeping household data out of search queries rest on instructions only.
+The tools enforce the file locks: the agent may write only `CURRENT_STATE.md`, `00_CONTROL/`, `01_STRATEGY/` (never the seed), `02_RESEARCH/`, `04_LONG_TERM_RECORDS/` and each year's `WORKING/` folder, with no shell, no sub-agents and no reads outside the workspace. Over MCP it can reach only its own calculator, and every write passes the recheck (in OpenCode, only while its plugin loads). The approval gates, research labels, calculator use and keeping household data out of search queries rest on instructions only.
 
 The details are in [`docs/architecture.md`](docs/architecture.md): the [evaluation method](docs/architecture.md#evaluation-method), [what is enforced and what is only instructed](docs/architecture.md#enforced-versus-instruction-only), [how numbers are checked](docs/architecture.md#code-checked-numbers), and [how the guardrails were tested](docs/architecture.md#how-the-guardrails-were-tested).
 

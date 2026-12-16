@@ -409,15 +409,16 @@ LEDGER_HEADER_LINES = LEDGER_HEADER + "\n|---|---|---|---|---|\n"
 # The source documents the skill's made-up household would have: files the agent cannot write.
 EXAMPLE_DOCUMENTS = {
     "03_TAX_YEARS/TY_2019/Filing/Form_1040.md": (
-        "Line 15 taxable income: 61,200\n"
-        "Schedule D line 14, long-term capital loss carryover: (8,400)\n"
+        "# Form 1040\n\n"
+        "Line 15: 61,200 (taxable income)\n"
+        "Schedule D line 14: (8,400), long-term capital loss carryover\n"
         "Capital Loss Carryover Worksheet from the 2018 return, line 8: 0; line 13: 8,400\n"
     ),
     "03_TAX_YEARS/TY_2019/Investments/1099B_Harborview.md": (
         "Total short-term gain or (loss): 0.00\nTotal long-term gain or (loss): (1,300.00)\n"
     ),
     "03_TAX_YEARS/TY_2020/Filing/Form_1040.md": (
-        "Line 11 adjusted gross income: 23,450\nLine 14 standard deduction: 24,800\nLine 15 taxable income: 0\n"
+        "# Form 1040\n\nLine 11: 23,450 (adjusted gross income)\nLine 14: 24,800 (standard deduction)\nLine 15: 0 (taxable income)\n"
     ),
     "03_TAX_YEARS/TY_2020/Investments/1099B_Harborview.md": (
         "Total short-term gain or (loss): 0.00\nTotal long-term gain or (loss): (600.00)\n"

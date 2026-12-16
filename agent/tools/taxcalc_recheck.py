@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
@@ -10,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Literal, Optional, Set, Tuple
 
 sys.dont_write_bytecode = True  # this folder is protected: never write __pycache__ into it
 
@@ -38,6 +40,7 @@ class Value:
     line: int
     trace: Optional[Trace]
     in_table_amount_column: bool
+    currency: bool = False  # written with $, US$, USD or "dollars"
 
 
 @dataclass
@@ -70,7 +73,10 @@ _AMOUNT_KEYS = {h.lower() for h in AMOUNT_HEADERS}
 _CALC_ID = r"C-[0-9]{4}-[0-9]{2,}"
 _CALC_ID_RE = re.compile(_CALC_ID)
 _CALC_TRACE_RE = re.compile(r"\[(?P<ref>%s)(?::(?P<out>[a-z_][a-z0-9_]*))?\]" % _CALC_ID)
-_SOURCE_TRACE_RE = re.compile(r"\[S:[ \t]+(?P<path>[^\s\]]+)(?:[ \t]+(?P<loc>[^\]]*?))?[ \t]*\]")
+# A path with spaces is written in double quotes: [S: "03_TAX_YEARS/TY_2025/W2s/Main W2.pdf" box 1].
+_SOURCE_TRACE_RE = re.compile(
+    r'\[S:[ \t]+(?:"(?P<qpath>[^"\]\n]+)"|(?P<path>[^\s\]]+))(?:[ \t]+(?P<loc>[^\]]*?))?[ \t]*\]'
+)
 _USER_TRACE_RE = re.compile(r"\[U:[ \t]+(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})[ \t]*\]")
 _TRACE_START_RE = re.compile(r"\[(?:C-[0-9]|S:|U:)")
 _STATUS_RE = re.compile(r"current|superseded by %s" % _CALC_ID)
@@ -79,7 +85,15 @@ _SOURCE_ENTRY_RE = re.compile(r"(?P<key>%s(?:\.%s)*): (?P<trace>\[[^\]]*\])" % (
 
 # A number may not touch a letter, digit, comma or dot, nor an underscore glued to a word (TY_2024).
 _BOUNDARY = r"(?<![^\W_])(?<![.,])(?<![^\W_]_)"
-_TOKEN_RE = re.compile(_BOUNDARY + r"(?P<sign>[-\u2212(])?(?P<dollar>\$ ?)?(?P<body>[0-9](?:[^\W_]|[.,])*)")
+_TOKEN_RE = re.compile(
+    _BOUNDARY
+    + r"(?P<sign>[-\u2212(])?(?P<dollar>(?:US\$|USD|\$)[ \t\u00a0\u2007\u202f]*)?(?P<sign2>[-\u2212])?"
+    r"(?P<body>[0-9](?:[^\W_]|[.,])*)"
+)
+_CURRENCY_AFTER_RE = re.compile(r"[ \t\u00a0\u2007\u202f]+(?:USD|dollars?)(?![^\W_])", re.IGNORECASE)
+# "in 2025 dollars", "constant 2024 dollars": a year that names a price level, not an amount.
+_PRICE_LEVEL_BEFORE_RE = re.compile(r"(?<![^\W_])(?:in|constant|real|nominal)[ \t\u00a0\u2007\u202f]+$", re.IGNORECASE)
+_YEAR_RE = re.compile(r"(?:19|20)[0-9]{2}")
 _DATE_RE = re.compile(_BOUNDARY + r"(?<![-\u2212])[0-9]{4}-[0-9]{2}-[0-9]{2}(?![^\W_]|-)")
 _TWO_DECIMALS_RE = re.compile(r"[0-9]+\.[0-9]{2}")
 _GAP_RE = re.compile(r"[*_` \t]*")
@@ -119,17 +133,30 @@ def _locator_holds_amount(loc: str) -> bool:
     return False
 
 
+_QUOTED_START_RE = re.compile(r'\[S:[ \t]+"')
+
+
+def _trace_path(match: "re.Match[str]") -> str:
+    return match.group("qpath") or match.group("path")
+
+
 def parse_trace(text: str) -> Trace:
     """Parse one whole trace such as [C-2024-01:closing], [S: path p.2] or [U: 2026-11-20]."""
     match = _CALC_TRACE_RE.fullmatch(text)
     if match:
         return Trace("calc", match.group("ref"), match.group("out"))
     match = _SOURCE_TRACE_RE.fullmatch(text)
+    if _QUOTED_START_RE.match(text) and (match is None or match.group("qpath") is None):
+        raise RecheckError(
+            "malformed quoted citation '%s'" % text,
+            'write [S: "<path>" <locator>] with one pair of double quotes around the path; a path may not '
+            "contain a double quote, so ask the user to rename such a file",
+        )
     if match:
         loc = match.group("loc") or None
         if loc is not None and _locator_holds_amount(loc):
             raise RecheckError("citation '%s' holds an amount or date inside it" % text, _LOCATOR_FIX)
-        return Trace("source", match.group("path"), loc)
+        return Trace("source", _trace_path(match), loc)
     match = _USER_TRACE_RE.fullmatch(text)
     if match:
         try:
@@ -181,10 +208,12 @@ def _scan_prose(text: str, line: int, out: List[Value]) -> None:
             found.append((match.start(), Value(match.group(), None, match.group(), line, trace, False)))
             masked = masked[: match.start()] + " " * len(match.group()) + masked[match.end() :]
     for match in _TOKEN_RE.finditer(masked):
-        sign, dollar, body = match.group("sign"), match.group("dollar"), match.group("body")
+        sign, dollar, sign2, body = match.group("sign"), match.group("dollar"), match.group("sign2"), match.group("body")
         body = body.rstrip(".,")
         end = match.start("body") + len(body)
         start = match.start()
+        if sign2:
+            body = sign2 + body  # "$-500"; with a sign before the $ as well it is unreadable
         if sign == "(":
             if masked[end : end + 1] == ")":
                 end += 1
@@ -194,13 +223,25 @@ def _scan_prose(text: str, line: int, out: List[Value]) -> None:
         elif sign:
             body = sign + body
         raw = masked[start:end]
+        after = _CURRENCY_AFTER_RE.match(masked, end)
+        if (
+            after is not None
+            and not (dollar or sign or sign2)
+            and _YEAR_RE.fullmatch(body)
+            and _PRICE_LEVEL_BEFORE_RE.search(masked, 0, start)
+        ):
+            after = None
+        currency = bool(dollar) or after is not None
+        if after is not None:
+            end = after.end()
+            raw = masked[start:end]
         trace = _trace_after(masked, end, spans)
         bare = body.strip("()").lstrip("-\u2212")
         two_decimals = _TWO_DECIMALS_RE.fullmatch(bare) is not None and masked[end : end + 1] != "%"
-        if two_decimals and not (dollar or sign or "," in body):
+        if two_decimals and not (currency or sign or sign2 or "," in body):
             if _SECTION_AFTER_RE.match(masked, end) or _SECTION_BEFORE_RE.search(masked, 0, start):
                 two_decimals = False
-        money_form = bool(dollar) or "," in body or two_decimals
+        money_form = currency or "," in body or two_decimals
         if not (money_form or trace):
             continue
         if not money_form and trace.kind == "source" and _LOCATOR_BEFORE_RE.search(masked, 0, start):
@@ -208,10 +249,10 @@ def _scan_prose(text: str, line: int, out: List[Value]) -> None:
         try:
             amount = taxcalc_math.parse_amount(body)
         except taxcalc_math.CalcError:
-            if dollar or "," in body:
+            if currency or "," in body:
                 raise RecheckError("%d: unreadable amount '%s'" % (line, raw)) from None
             continue
-        found.append((start, Value(raw, amount, None, line, trace, False)))
+        found.append((start, Value(raw, amount, None, line, trace, False, currency)))
     out.extend(value for _, value in sorted(found, key=lambda item: item[0]))
 
 
@@ -233,7 +274,7 @@ def _scan_amount_cell(text: str, line: int) -> Optional[Value]:
         amount = taxcalc_math.parse_amount(core)
     except taxcalc_math.CalcError:
         raise RecheckError("%d: amount cell must hold one amount" % line) from None
-    return Value(core, amount, None, line, trace, True)
+    return Value(core, amount, None, line, trace, True, "$" in rest)
 
 
 def _is_row(line: str) -> bool:
@@ -426,7 +467,30 @@ _TEXT_SUFFIXES = (".md", ".txt", ".csv")
 _ERROR_LINE_RE = re.compile(r"([0-9]+): (.*)", re.DOTALL)
 _ISO_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _INPUT_KEY_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[([0-9]+)\])?(?:\.([A-Za-z_][A-Za-z0-9_]*))?")
-_SOURCE_NUMBER_RE = re.compile(r"(?<![0-9.,])(?P<sign>[-\u2212(])?\$? ?(?P<num>[0-9][0-9,]*(?:\.[0-9]+)?)")
+# A number in a source: a run of digits with commas or dots between digits, not glued to a word.
+_SOURCE_RUN_RE = re.compile(r"(?<![\w.,])[0-9](?:[0-9]|[.,](?=[0-9]))*")
+# Commas only as thousands grouping (1-3 digits, then ",ddd" groups); "1500,500" is not a number.
+_SOURCE_NUMBER_RE = re.compile(r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?")
+_CSV_CELL_RE = re.compile(
+    r"(?P<open>\()?(?P<s1>[-\u2212])?(?P<dollar>\$)?[ ]?(?P<s2>[-\u2212])?"
+    r"(?P<num>[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?)(?P<close>\))?"
+)
+# A box or line named in a locator or a source: "box 1", "line 15", "Schedule D line 8b".
+_BOX_LINE_RE = re.compile(r"(?<![^\W_])(box(?:es)?|lines?)\.?[ \t]*([0-9]{1,3}[a-z]?)(?![^\W_])", re.IGNORECASE)
+# The label at the start of a table's first cell: "1 Wages, tips", "15", "Box 1", "**6** Points".
+_CELL_LABEL_RE = re.compile(
+    r"[ \t*_`]*(?:(box|line)\.?[ \t]*)?([0-9]{1,3}[a-z]?)(?=[ \t*_`:)]|\.(?:[ \t]|$)|$)", re.IGNORECASE
+)
+_PURE_LABEL_RE = re.compile(r"[ \t*_`]*(?:(?:box|line)\.?[ \t]*)?[0-9]{1,3}[a-z]?[ \t*_`]*", re.IGNORECASE)
+# A box or line label in a line of prose: at the start of the line ("Line 15 taxable income: 50,000",
+# "Schedule D line 14 (5,000)"), or after ";", ",", "(" or "." when a colon follows ("..., line 13: 8,400",
+# "Federal tax withheld (Box 4): 0.00"). A mention anywhere else ("included in Box 1: 15,000") names nothing.
+_PROSE_LABEL_RE = re.compile(
+    r"(?P<lead>^|(?<=[;,(.]))[ \t*_`]*(?:[-+*][ \t]+)?"
+    r"(?:(?:schedule|sch\.?)[ \t]+[a-z0-9-]+[ \t]+|form[ \t]+[0-9a-z-]+[ \t]+)?"
+    r"(?P<kind>box(?:es)?|lines?)\.?[ \t]*(?P<id>[0-9]{1,3}[a-z]?)(?![^\W_])(?P<colon>\)?[ \t*_`]*[:=])?",
+    re.IGNORECASE,
+)
 USER_HEADING = "## Stated by the user (no document)"
 RESEARCH_HEADING = "## Law and research figures"
 _HEADINGS = {"document": INPUTS_HEADING, "user": USER_HEADING, "research": RESEARCH_HEADING}
@@ -574,6 +638,8 @@ class _Workspace:
         self.files = files
         self._sheets: Dict[str, Tuple[Optional[List[CalcRow]], Optional[str]]] = {}
         self.grounded: Dict[str, Optional[str]] = {}
+        self.row_checks: Dict[str, Optional[str]] = {}
+        self.row_stack: Set[str] = set()
 
     def path_problem(self, rel: str) -> Optional[str]:
         if _plain_parts(rel) is None:
@@ -699,22 +765,74 @@ def _same_result(want: object, got: object) -> bool:
     return want == got
 
 
-def _found_in(text: str, key: _Key, sign_free: bool = False) -> bool:
-    """Whether text shows the value. sign_free lets a positive amount match a figure printed in
-    parentheses; only calculation inputs that can never be negative pass it."""
-    if key[0] == "a":
-        for match in _SOURCE_NUMBER_RE.finditer(text):
-            number = Decimal(match.group("num").replace(",", ""))
-            sign = match.group("sign")
-            closed = text[match.end() : match.end() + 1] == ")"
-            if sign == "(" and not closed:
-                sign = None
-            if (-number if sign else number) == key[1]:
-                return True
-            if sign_free and sign == "(" and number == key[1]:
-                return True
-        return False
-    iso = str(key[1])
+_Number = Tuple[Decimal, Optional[str], bool]  # magnitude, sign ("-", "(" or None), looks like a bare year
+
+
+def _at(text: str, index: int) -> str:
+    return text[index] if 0 <= index < len(text) else ""
+
+
+def _blank(text: str, start: int, end: int) -> str:
+    return text[:start] + " " * (end - start) + text[end:]
+
+
+def _text_numbers(text: str) -> List[_Number]:
+    """Every number a text source shows, with its sign. Box and line labels ("Box 4") are names, not
+    amounts; a number glued to a word or after a hyphen inside one ("W-2", "2024-03-01") is not one."""
+    text = _BOX_LINE_RE.sub(lambda m: " " * len(m.group(0)), text)
+    numbers: List[_Number] = []
+    for match in _SOURCE_RUN_RE.finditer(text):
+        body, start, end = match.group(), match.start(), match.end()
+        after = _at(text, end)
+        if (after.isalnum() or after == "_") or not _SOURCE_NUMBER_RE.fullmatch(body):
+            continue
+        i, dollar, sign = start, False, None
+        gap = i
+        while _at(text, gap - 1) in (" ", "\t", "\u00a0", "\u2007", "\u202f") and _at(text, gap - 1):
+            gap -= 1
+        if _at(text, gap - 1) == "$":
+            dollar, i = True, gap - 1
+        before = _at(text, i - 1)
+        if before in ("-", "\u2212"):
+            glued = _at(text, i - 2)
+            if glued.isalnum() or glued == "_":
+                if not dollar:
+                    continue
+            else:
+                sign, i = "-", i - 1
+        elif before == "(" and after == ")":
+            sign, i = "(", i - 1
+        if sign and not dollar and _at(text, i - 1) == "$":
+            dollar = True
+        year = not dollar and sign is None and len(body) == 4 and body.isdigit() and 1900 <= int(body) <= 2099
+        numbers.append((Decimal(body.replace(",", "")), sign, year))
+    return numbers
+
+
+def _csv_number(cell: str) -> Optional[_Number]:
+    """The number a whole CSV cell holds ("1,500", "$1,500", "(1,500)", "-1500"), or None."""
+    match = _CSV_CELL_RE.fullmatch(cell.strip())
+    if match is None or bool(match.group("open")) != bool(match.group("close")):
+        return None
+    signs = [s for s in (match.group("s1"), match.group("s2")) if s]
+    if len(signs) > 1 or (signs and match.group("open")):
+        return None
+    sign = "(" if match.group("open") else ("-" if signs else None)
+    return Decimal(match.group("num").replace(",", "")), sign, False
+
+
+def _amount_shown(numbers: List[_Number], amount: Decimal, sign_free: bool, currency: bool) -> bool:
+    for magnitude, sign, year in numbers:
+        if year and currency:
+            continue  # a bare year such as a title's "2025" never supports a $ amount
+        if (-magnitude if sign else magnitude) == amount:
+            return True
+        if sign_free and sign and magnitude == amount:
+            return True
+    return False
+
+
+def _date_shown(text: str, iso: str) -> bool:
     if not _real_date(iso):
         return False
     if re.search(r"(?<![0-9])%s(?![0-9])" % re.escape(iso), text):
@@ -723,6 +841,397 @@ def _found_in(text: str, key: _Key, sign_free: bool = False) -> bool:
     month = _MONTHS[day.month - 1]
     pattern = r"(?<![^\W_])(?:%s|%s)\.?\s+0?%d,?\s+%d(?![0-9])" % (month, month[:3], day.day, day.year)
     return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+_Field = Tuple[str, str]  # ("box" or "line", lower-case id such as "1", "7a")
+_CSV_NOTE = "; only comma-separated CSV with one header row is read"
+
+
+def _kind(word: str) -> str:
+    return "box" if word.lower().startswith("box") else "line"
+
+
+def _locator_ids(loc: Optional[str]) -> Tuple[Set[_Field], str]:
+    """The boxes and lines a locator names ({("box", "1")}, "box 1"); empty when it names none."""
+    matches = list(_BOX_LINE_RE.finditer(loc or ""))
+    named = ", ".join(" ".join(m.group(0).split()) for m in matches)
+    return {(_kind(m.group(1)), m.group(2).lower()) for m in matches}, named
+
+
+def _names(kind: Optional[str], ident: str, ids: Set[_Field]) -> bool:
+    """Whether a label names one of ids. A label without "box" or "line" (and no table header saying
+    which) has no kind and names either; "line 15" never names box 15."""
+    return any(ident == want and (kind is None or kind == want_kind) for want_kind, want in ids)
+
+
+def _cell_label(cell: str, default_kind: Optional[str]) -> Optional[Tuple[Optional[str], str]]:
+    match = _CELL_LABEL_RE.match(cell)
+    if match is None:
+        return None
+    return (_kind(match.group(1)) if match.group(1) else default_kind), match.group(2).lower()
+
+
+def _header_kind(header: List[str]) -> Optional[str]:
+    """A table whose first header cell is "Box" or "Line" labels its rows with boxes or lines."""
+    key = _header_key(header[0]) if header else ""
+    return {"box": "box", "boxes": "box", "line": "line", "lines": "line"}.get(key)
+
+
+_VALUE_HEADER_RE = re.compile(r"(?<![a-z])(?:amounts?|values?|totals?|balances?)(?![a-z])")
+
+
+def _value_columns(header: List[str]) -> Optional[List[bool]]:
+    """Which columns hold values (Value, Amount, Total, a year, a ledger amount column); None when the
+    header names none, and a row's value is then its trailing cells that are wholly a number or date."""
+    columns = []
+    for cell in header:
+        key = _header_key(cell)
+        columns.append(bool(_VALUE_HEADER_RE.search(key) or _YEAR_RE.fullmatch(key) or key in _AMOUNT_KEYS))
+    return columns if any(columns) else None
+
+
+def _cell_number(cell: str) -> Optional[_Number]:
+    """The number a cell holds when the cell is wholly that number ("132,000.00", "(5,000)", "$1,500")."""
+    return _csv_number(re.sub(r"[*_`]", "", cell))
+
+
+def _whole_value(cell: str) -> bool:
+    text = re.sub(r"[*_`]", "", cell).strip()
+    return _cell_number(text) is not None or _ISO_RE.fullmatch(text) is not None or _PROSE_DATE_RE.fullmatch(text) is not None
+
+
+@dataclass
+class _Candidate:
+    """One place a box or line citation could mean: a labeled row's value cells, or a prose label's value text."""
+
+    section: FrozenSet[str]  # the forms of the heading or table caption it sits under
+    mode: str  # "cells" or "prose"
+    parts: List[str]
+    row: str  # the whole row or line, for words in the locator that pick a row
+    ambiguous: bool = False
+
+
+# Forms and schedules named in a heading, a table caption or a locator.
+_FORM_RE = re.compile(
+    r"(?<![\w-])(?:(?:form[ \t]+)?(1040(?:-[a-z]+)?|1099-[a-z]+|1098(?:-[a-z])?|w-?2|8949|4868|k-1)"
+    r"|(?:schedule|sch\.?)[ \t]+([a-z0-9]{1,3}))(?![\w])",
+    re.IGNORECASE,
+)
+_HEADING_RE = re.compile(r"(#{1,6})[ \t]+(.*)")
+_FOOTNOTE_RE = re.compile(r"\[[0-9]{1,3}\]|(?<![\w.,])\*[0-9]{1,2}(?![0-9.,])|[\u00b9\u00b2\u00b3\u2070-\u2079]+")
+_FOOTNOTE_TAIL_RE = re.compile(r"(?:[ \t]*(?:\[[0-9]{1,3}\]|\*[0-9]{1,2}|[\u00b9\u00b2\u00b3\u2070-\u2079]+))+[ \t]*$")
+_PERCENT_RE = re.compile(r"[-\u2212(]?[0-9][0-9,]*(?:\.[0-9]+)?[ \t]*%")
+_SECTION_NUMBER_RE = re.compile(r"§+[ \t]*[\w.()-]+|(?<![\w])(?:sec(?:tion)?s?|regs?|pub)\.?[ \t]+[0-9][\w.()-]*", re.IGNORECASE)
+_SEGMENT_END_RE = re.compile(r";|\.(?=\s|$)")
+_LOCATOR_STOPWORDS = {
+    "row", "rows", "box", "boxes", "line", "lines", "form", "schedule", "the", "and", "for", "from", "as",
+    "filed", "column", "col", "per", "see", "amount", "value", "total", "totals", "entry", "field",
+}  # fmt: skip
+
+
+def _forms(text: str) -> FrozenSet[str]:
+    found = set()
+    for match in _FORM_RE.finditer(text or ""):
+        if match.group(1):
+            name = match.group(1).lower()
+            found.add("w-2" if name in ("w2", "w-2") else name)
+        else:
+            found.add("schedule " + match.group(2).lower())
+    return frozenset(found)
+
+
+def _form_display(form: str) -> str:
+    if form.startswith("schedule "):
+        return "Schedule " + form.split(" ", 1)[1].upper()
+    if form[0].isdigit() and "-" not in form:
+        return "Form " + form
+    return form.upper()
+
+
+def _row_candidates(
+    cells: List[str], ids: Set[_Field], kind: Optional[str], values: Optional[List[bool]], section: FrozenSet[str], row: str
+) -> List[_Candidate]:
+    """The candidates in one table row whose first cell is a label naming one of ids: its cells under the
+    header's value columns, or without such a header its trailing cells that are wholly a number or date.
+    In a row of label/value pairs (| 1 | 132000 | 2 | 20000 |) each matching label's paired cell. A row
+    that pairs labels only partly is an ambiguous candidate. A description cell never counts."""
+    pure = [_PURE_LABEL_RE.fullmatch(cell) is not None for cell in cells]
+    if len(cells) >= 4 and len(cells) % 2 == 0 and all(pure[0::2]):
+        found = []
+        for index in range(0, len(cells), 2):
+            label = _cell_label(cells[index], kind)
+            if label is not None and _names(label[0], label[1], ids):
+                found.append(_Candidate(section, "cells", [cells[index + 1]], row))
+        return found
+    label = _cell_label(cells[0], kind) if cells else None
+    if label is None or not _names(label[0], label[1], ids):
+        return []
+    if len(cells) >= 4 and any(pure[index] for index in range(2, len(cells), 2)):
+        return [_Candidate(section, "cells", [], row, ambiguous=True)]
+    if values is not None:
+        return [_Candidate(section, "cells", [c for i, c in enumerate(cells) if 0 < i < len(values) and values[i]], row)]
+    trailing: List[str] = []
+    for cell in reversed(cells[1:]):
+        if not _whole_value(_FOOTNOTE_TAIL_RE.sub("", cell)):
+            break
+        trailing.append(cell)
+    return [_Candidate(section, "cells", trailing, row)]
+
+
+def _prose_candidates(line: str, ids: Set[_Field], section: FrozenSet[str]) -> List[_Candidate]:
+    """For each box or line label in a line of prose that names one of ids and is followed directly by a
+    colon or "=" ("Line 15: 50,000", "(Box 4): 0.00"), its value text up to the next ";", sentence end,
+    box or line mention or line end. A label without one ("Line 21 limit 3,000") is no candidate: which
+    number is the filed value can't be told, so the citation blocks."""
+    found = []
+    for match in _PROSE_LABEL_RE.finditer(line):
+        if not match.group("colon"):
+            continue
+        if not _names(_kind(match.group("kind")), match.group("id").lower(), ids):
+            continue
+        following = _BOX_LINE_RE.search(line, match.end())
+        region = line[match.end() : following.start() if following else len(line)]
+        end = _SEGMENT_END_RE.search(region)
+        region = region[: end.start()] if end else region
+        found.append(_Candidate(section, "prose", [region], line))
+    return found
+
+
+def _candidates(text: str, ids: Set[_Field]) -> Tuple[List[_Candidate], Set[str]]:
+    """Every place in a text source that a box or line citation could mean, with the forms of the section
+    each sits under (the deepest heading naming a form, or a short caption line just above a table), and
+    every form the file has a section for."""
+    lines = _split_lines(text)
+    found: List[_Candidate] = []
+    file_forms: Set[str] = set()
+    headings: List[Tuple[int, FrozenSet[str]]] = []
+    caption: Optional[str] = None
+    columns: List[bool] = []
+    values: Optional[List[bool]] = None
+    kind: Optional[str] = None
+    table_section: FrozenSet[str] = frozenset()
+    in_table = False
+
+    def section() -> FrozenSet[str]:
+        return next((forms for _, forms in reversed(headings) if forms), frozenset())
+
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not _is_row(line):
+            in_table, columns, values, kind = False, [], None, None
+            heading = _HEADING_RE.match(line.strip())
+            if heading:
+                level, forms = len(heading.group(1)), _forms(heading.group(2))
+                while headings and headings[-1][0] >= level:
+                    headings.pop()
+                headings.append((level, forms))
+                file_forms |= forms
+                caption = None
+            elif line.strip():
+                caption = line.strip()
+                found.extend(_prose_candidates(line, ids, section()))
+            index += 1
+            continue
+        if not in_table and index + 1 < len(lines) and _is_separator(lines[index + 1]):
+            header = _cells(line)
+            kind = _header_kind(header)
+            values = _value_columns(header)
+            columns = []
+            for cell in header:
+                label = _cell_label(cell, None)
+                columns.append(label is not None and _names(label[0], label[1], ids))
+            named = _forms(caption) if caption is not None and len(caption) <= 80 else frozenset()
+            table_section = named or section()
+            file_forms |= named
+            in_table = True
+            index += 2
+            continue
+        if not in_table:
+            table_section = section()
+        in_table = True
+        cells = _cells(line)
+        found.extend(_row_candidates(cells, ids, kind, values, table_section, line))
+        found.extend(_Candidate(table_section, "cells", [c], line) for j, c in enumerate(cells) if j < len(columns) and columns[j])
+        index += 1
+    return found, file_forms
+
+
+def _prose_date_iso(match: "re.Match[str]") -> Optional[str]:
+    prefix = match.group(1)[:3].lower()
+    month = next(i for i, name in enumerate(_MONTHS) if name[:3].lower() == prefix) + 1
+    try:
+        return date(int(match.group(3)), month, int(match.group(2))).isoformat()
+    except ValueError:
+        return None
+
+
+def _not_values_blanked(text: str) -> str:
+    """Text with footnote markers, dates, percentages and section numbers blanked: none of them is a value."""
+    for pattern in (_FOOTNOTE_RE, _LOCATOR_DATE_RE, _PROSE_DATE_RE, _PERCENT_RE, _SECTION_NUMBER_RE):
+        text = pattern.sub(lambda m: " " * len(m.group(0)), text)
+    return text
+
+
+def _candidate_value(candidate: _Candidate, want_date: bool) -> Tuple[str, object]:
+    """("ok", the one value), ("none", None) or ("many", None) for a candidate."""
+    if candidate.ambiguous:
+        return "many", None
+    found: List[object] = []
+    if candidate.mode == "cells":
+        for cell in candidate.parts:
+            text = _FOOTNOTE_TAIL_RE.sub("", re.sub(r"[*_`]", "", cell)).strip()
+            if want_date:
+                prose = _PROSE_DATE_RE.fullmatch(text)
+                iso = text if _ISO_RE.fullmatch(text) else (_prose_date_iso(prose) if prose else None)
+                if iso:
+                    found.append(iso)
+            else:
+                number = _csv_number(text)
+                if number is not None:
+                    found.append(number)
+    else:
+        text = candidate.parts[0]
+        if want_date:
+            found.extend(_ISO_RE.findall(text))
+            found.extend(iso for iso in (_prose_date_iso(m) for m in _PROSE_DATE_RE.finditer(text)) if iso)
+        else:
+            found.extend(_text_numbers(_not_values_blanked(text)))
+    if not found:
+        return "none", None
+    return ("ok", found[0]) if len(found) == 1 else ("many", None)
+
+
+def _csv_rows(text: str) -> List[List[str]]:
+    """The records of a CSV source, header first. A record with more cells than the header, a header that
+    is all numbers (unless all years) and a file the parser rejects are problems, never matches."""
+    try:
+        rows = list(csv.reader(io.StringIO(text.lstrip("\ufeff"), newline=""), strict=True))
+    except csv.Error as exc:
+        raise _Unreadable("cannot be read as CSV (%s)%s" % (exc, _CSV_NOTE)) from None
+    header = rows[0] if rows else []
+    filled = [cell.strip() for cell in header if cell.strip()]
+    if filled and all(_csv_number(cell) is not None for cell in filled) and not all(_YEAR_RE.fullmatch(cell) for cell in filled):
+        raise _Unreadable("has no header row (its first record is all numbers); a CSV needs a header row" + _CSV_NOTE)
+    for number, row in enumerate(rows[1:], 2):
+        if len(row) > len(header):
+            raise _Unreadable("has a CSV row with more cells than the header (record %d)%s" % (number, _CSV_NOTE))
+    return rows
+
+
+def _csv_candidates(rows: List[List[str]], ids: Set[_Field]) -> List[_Candidate]:
+    """The candidates in a CSV for a box or line: the value cells of a data record labeled with it, and
+    each cell under a header that names it. Header cells never hold a value."""
+    header = rows[0] if rows else []
+    kind = _header_kind(header)
+    values = _value_columns(header)
+    columns = []
+    for cell in header:
+        label = _cell_label(cell, None)
+        columns.append(label is not None and _names(label[0], label[1], ids))
+    found: List[_Candidate] = []
+    for row in rows[1:]:
+        line = ",".join(row)
+        found.extend(_row_candidates(row, ids, kind, values, frozenset(), line))
+        found.extend(_Candidate(frozenset(), "cells", [c], line) for j, c in enumerate(row) if j < len(columns) and columns[j])
+    return found
+
+
+_Ambiguity = Tuple[str, str]  # (what, fix)
+
+
+def _resolve(
+    ref: str, candidates: List[_Candidate], file_forms: Set[str], loc: str, named: str, key: _Key, sign_free: bool
+) -> Tuple[bool, Optional[_Ambiguity]]:
+    """The one fail-closed rule for a box or line citation.
+
+    A. Candidates are the rows and prose labels naming the box or line. Every form or schedule named in
+       the locator must have a section in the file (exact name, never a prefix); then only candidates in
+       those sections count. With no form named, more than one candidate in a file with more than one
+       form's section is ambiguous.
+       Words in the locator that pick out one row ("index fund row") then narrow the candidates.
+    B. Each candidate yields exactly one value; more than one number in its value position is ambiguous.
+    C. With several candidates the value must match all of them, or the citation is ambiguous.
+    D. The cited value must equal it, sign included (sign_free inputs excepted)."""
+    want = _forms(loc)
+    if want:
+        missing = sorted(want - file_forms)
+        if missing:
+            # Never fall back to another form or the whole file: 1040-X is not 1040, 1099-INT not 1099-DIV.
+            return False, ("%s has no section for %s" % (ref, _form_display(missing[0])), "cite the file that shows it")
+        candidates = [c for c in candidates if c.section & want]
+    elif len(file_forms) > 1 and len(candidates) > 1:
+        example = sorted({form for c in candidates for form in c.section} or file_forms)[0]
+        return False, (
+            "%s appears in more than one form in %s" % (named, ref),
+            "name the form in the citation, e.g. [S: %s %s %s]" % (_cite(ref, None), _form_display(example), named),
+        )
+    if len(candidates) > 1:
+        rest = _BOX_LINE_RE.sub(" ", _FORM_RE.sub(" ", loc.lower()))
+        words = [w for w in re.findall(r"[a-z][a-z0-9]{2,}", rest) if w not in _LOCATOR_STOPWORDS]
+        picked = [c for c in candidates if words and all(w in c.row.lower() for w in words)]
+        if picked:
+            candidates = picked
+    if not candidates:
+        return False, None
+    results = [_candidate_value(c, key[0] == "d") for c in candidates]
+    if any(status == "many" for status, _ in results):
+        return False, (
+            "%s in %s holds more than one number where its value goes" % (named, ref),
+            "cite the place in words instead; the user verifies it against the paper at readiness",
+        )
+    found = [value for status, value in results if status == "ok"]
+    if not found:
+        return False, None
+
+    def signed(value: object) -> object:
+        if key[0] == "d":
+            return value
+        magnitude, sign, _ = value  # type: ignore[misc]
+        return -magnitude if sign else magnitude
+
+    def matches(value: object) -> bool:
+        if key[0] == "d":
+            return value == str(key[1])
+        magnitude, sign, _ = value  # type: ignore[misc]
+        return signed(value) == key[1] or bool(sign_free and sign and magnitude == key[1])
+
+    if len(found) == len(results) and all(matches(value) for value in found):
+        return True, None
+    if len(results) > 1 and (len(found) < len(results) or len({signed(v) for v in found}) > 1):
+        return False, (
+            "%s appears more than once in %s with different values" % (named, ref),
+            "name the form or the row in the citation (e.g. words from the row's description), or cite the "
+            "place in words; the user verifies it at readiness",
+        )
+    return False, None
+
+
+def _found_in(
+    ref: str, text: str, key: _Key, loc: Optional[str], sign_free: bool, currency: bool
+) -> Tuple[bool, Optional[_Ambiguity]]:
+    """Whether the source shows the value, and why not when the citation is ambiguous.
+
+    Without a box or line locator the value may appear anywhere in the file (a CSV value must be one whole
+    data cell). With one, _resolve applies. sign_free lets a positive amount match a figure printed
+    negative; only calculation inputs that can never be negative pass it. Raises _Unreadable for a bad CSV."""
+    ids, named = _locator_ids(loc)
+    if ref.lower().endswith(".csv"):
+        rows = _csv_rows(text)
+        if ids:
+            return _resolve(ref, _csv_candidates(rows, ids), set(), loc or "", named, key, sign_free)
+        cells = [cell for row in rows[1:] for cell in row]  # header cells never hold a value
+        if key[0] == "a":
+            numbers = [number for number in (_csv_number(cell) for cell in cells) if number is not None]
+            return _amount_shown(numbers, key[1], sign_free, False), None
+        return any(_date_shown(cell, str(key[1])) for cell in cells), None
+    text = text.lstrip("\ufeff")
+    if not ids:
+        if key[0] == "a":
+            return _amount_shown(_text_numbers(text), key[1], sign_free, currency), None
+        return _date_shown(text, str(key[1])), None
+    candidates, file_forms = _candidates(text, ids)
+    return _resolve(ref, candidates, file_forms, loc or "", named, key, sign_free)
 
 
 _CITE_FIX = (
@@ -777,7 +1286,16 @@ def _is_text_source(ref: str) -> bool:
 
 
 def _check_citation(
-    ws: _Workspace, problems: _Problems, path: str, line: int, label: str, key: _Key, ref: str, sign_free: bool = False
+    ws: _Workspace,
+    problems: _Problems,
+    path: str,
+    line: int,
+    label: str,
+    key: _Key,
+    ref: str,
+    sign_free: bool = False,
+    loc: Optional[str] = None,
+    currency: bool = False,
 ) -> None:
     if ref.startswith("http://") or ref.startswith("https://"):
         if path != SOURCE_LEDGER and not path.startswith("02_RESEARCH/"):
@@ -804,11 +1322,27 @@ def _check_citation(
         if not _is_text_source(ref):
             return  # existence only; the readiness list marks it for the user to verify
         text = ws.text(ref) or ""
+        found, ambiguity = _found_in(ref, text, key, loc, sign_free, currency)
     except _Unreadable as exc:
         problems.add(path, line, "%s cites %s, which %s" % (label, ref, exc), "cite a readable text file, or ask the user")
         return
-    if not _found_in(text, key, sign_free):
-        problems.add(path, line, "%s not found in %s" % (label, ref), "cite the file that shows it, or correct the value")
+    if ambiguity is not None:
+        problems.add(path, line, "%s is not verified: %s" % (label, ambiguity[0]), ambiguity[1])
+        return
+    if not found:
+        _, named = _locator_ids(loc)
+        note = _CSV_NOTE if ref.lower().endswith(".csv") else ""
+        if named:
+            problems.add(
+                path,
+                line,
+                "%s not found in %s at %s" % (label, ref, named),
+                "cite a table row labelled with that box or line, or a 'Line N: value' line, that holds it, or "
+                "correct the value; otherwise write the citation with a locator in words, and the user verifies "
+                "it against the paper at readiness" + note,
+            )
+        else:
+            problems.add(path, line, "%s not found in %s" % (label, ref), "cite the file that shows it, or correct the value" + note)
 
 
 def _resolve_tag(ws: _Workspace, trace: Trace) -> Tuple[Optional[CalcRow], Optional[str], Optional[str]]:
@@ -832,10 +1366,19 @@ def _resolve_tag(ws: _Workspace, trace: Trace) -> Tuple[Optional[CalcRow], Optio
     return row, output, None
 
 
-def _check_value(ws: _Workspace, problems: _Problems, path: str, value: Value) -> None:
+def _check_value(ws: _Workspace, problems: _Problems, path: str, value: Value, predates: bool = False) -> None:
     trace = value.trace
     if trace is None:
-        if value.amount is not None:
+        if value.amount is not None and predates:
+            problems.add(
+                path,
+                value.line,
+                "%s has no calculation tag or source citation; it was already in this file before this edit "
+                "(written before every amount needed a trace)" % value.raw,
+                "tag or cite it in this same write, or, if it is only history, move it into a dated note line "
+                "that cites its source",
+            )
+        elif value.amount is not None:
             problems.add(
                 path,
                 value.line,
@@ -856,7 +1399,7 @@ def _check_value(ws: _Workspace, problems: _Problems, path: str, value: Value) -
                 "record the fact there and cite it with [S: %s]" % FACT_REGISTER,
             )
     elif trace.kind == "source":
-        _check_citation(ws, problems, path, value.line, value.raw, key, trace.ref)
+        _check_citation(ws, problems, path, value.line, value.raw, key, trace.ref, loc=trace.output, currency=value.currency)
     else:
         row, output, error = _resolve_tag(ws, trace)
         if error:
@@ -873,6 +1416,10 @@ def _check_value(ws: _Workspace, problems: _Problems, path: str, value: Value) -
             problems.add(
                 path, value.line, "%s tagged %s:%s, which is %s" % (value.raw, trace.ref, output, shown), "write %s" % shown
             )
+        else:
+            broken = _row_problem(ws, trace.ref)
+            if broken:
+                problems.add(path, value.line, "%s tagged %s, which does not recheck: %s" % (value.raw, trace.ref, broken), _ROW_FIX % trace.ref)
 
 
 def _input_keys(function: str, inputs: dict) -> List[str]:
@@ -929,35 +1476,57 @@ def _ungrounded(ws: _Workspace, ref: str, seen: Set[str]) -> Optional[str]:
 
     Every tag must point to an earlier row (lower number in the same year, or an earlier year), so
     the walk always ends; seen guards against a sheet that breaks that rule."""
-    if ref in ws.grounded:
-        return ws.grounded[ref]
     if ref in seen:
         return "%s traces back to itself" % ref
-    seen = seen | {ref}
-    row, error = ws.row(ref)
-    reason: Optional[str] = None
-    if row is None:
-        reason = error
-    elif row.status != "current":
-        reason = "%s is %s" % (ref, row.status)
-    elif row.function not in taxcalc_math.FUNCTIONS:
-        reason = "%s names unknown function '%s'" % (ref, row.function)
-    else:
+    if ref not in ws.grounded:
+        # A tag is only followed to a strictly earlier row, so the rows reached can be settled from the
+        # earliest up without recursion, however long the chain.
+        for current in sorted(_earlier_rows(ws, ref, set(ws.grounded)), key=_row_order):
+            ws.grounded[current] = _grounding(ws, current)
+    return ws.grounded[ref]
+
+
+def _earlier_rows(ws: _Workspace, ref: str, done: Set[str]) -> Set[str]:
+    """ref and every current row it reaches through calculation tags to strictly earlier rows."""
+    reached: Set[str] = set()
+    pending = [ref]
+    while pending:
+        current = pending.pop()
+        if current in reached or current in done:
+            continue
+        reached.add(current)
+        row, _ = ws.row(current)
+        if row is None or row.status != "current" or row.function not in taxcalc_math.FUNCTIONS:
+            continue
         for key in _input_keys(row.function, row.inputs):
             trace = row.sources.get(key)
-            if trace is None:
-                reason = "%s input %s has no source" % (ref, key)
-            elif trace.kind == "user":
-                reason = "%s input %s has a user-stated tag" % (ref, key)
-            elif trace.kind == "calc":
-                if _row_order(trace.ref) >= _row_order(ref):
-                    reason = "%s input %s is tagged %s, which is not an earlier row" % (ref, key, trace.ref)
-                else:
-                    reason = _ungrounded(ws, trace.ref, seen)
+            if trace is not None and trace.kind == "calc" and _row_order(trace.ref) < _row_order(current):
+                pending.append(trace.ref)
+    return reached
+
+
+def _grounding(ws: _Workspace, ref: str) -> Optional[str]:
+    """Why ref does not rest on cited sources, reading earlier rows' answers from ws.grounded."""
+    row, error = ws.row(ref)
+    if row is None:
+        return error
+    if row.status != "current":
+        return "%s is %s" % (ref, row.status)
+    if row.function not in taxcalc_math.FUNCTIONS:
+        return "%s names unknown function '%s'" % (ref, row.function)
+    for key in _input_keys(row.function, row.inputs):
+        trace = row.sources.get(key)
+        if trace is None:
+            return "%s input %s has no source" % (ref, key)
+        if trace.kind == "user":
+            return "%s input %s has a user-stated tag" % (ref, key)
+        if trace.kind == "calc":
+            if _row_order(trace.ref) >= _row_order(ref):
+                return "%s input %s is tagged %s, which is not an earlier row" % (ref, key, trace.ref)
+            reason = ws.grounded.get(trace.ref)
             if reason:
-                break
-    ws.grounded[ref] = reason
-    return reason
+                return reason
+    return None
 
 
 def _check_input_source(ws: _Workspace, problems: _Problems, path: str, row: CalcRow, key: str, trace: Trace) -> None:
@@ -976,7 +1545,7 @@ def _check_input_source(ws: _Workspace, problems: _Problems, path: str, row: Cal
         )
     elif trace.kind == "source":
         sign_free = _sign_free(row.function, key)
-        _check_citation(ws, problems, path, row.line, "%s %s" % (label, value), typed, trace.ref, sign_free)
+        _check_citation(ws, problems, path, row.line, "%s %s" % (label, value), typed, trace.ref, sign_free, trace.output)
     elif trace.ref == row.id:
         problems.add(path, row.line, "%s is tagged %s, its own row" % (label, trace.ref), _ORDER_FIX)
     elif _row_order(trace.ref) >= _row_order(row.id):
@@ -997,6 +1566,40 @@ def _check_input_source(ws: _Workspace, problems: _Problems, path: str, row: Cal
                 "%s is %s but %s:%s is %s" % (label, value, trace.ref, output, shown),
                 "use %s, the value that row computed" % shown,
             )
+        else:
+            broken = _row_problem(ws, trace.ref)
+            if broken:
+                problems.add(path, row.line, "%s is tagged %s, which does not recheck: %s" % (label, trace.ref, broken), _ROW_FIX % trace.ref)
+
+
+_ROW_FIX = (
+    "fix %s first: add a corrected row and mark the old one superseded (a row may have been edited outside "
+    "the agent, or a file it cites changed)"
+)
+
+
+def _row_problem(ws: _Workspace, ref: str) -> Optional[str]:
+    """The first problem found when the current row ref is recomputed from the workspace as it would be,
+    following its calculation tags; None when it rechecks (or cannot be resolved, which callers report)."""
+    if ref in ws.row_checks:
+        return ws.row_checks[ref]
+    if ref in ws.row_stack:
+        return None  # a cycle; _ungrounded reports it
+    # Settle the earlier rows first, earliest up, so each recompute finds its tagged rows already
+    # answered and the call depth stays flat however long the chain.
+    for current in sorted(_earlier_rows(ws, ref, set(ws.row_checks)), key=_row_order):
+        row, _ = ws.row(current)
+        if row is None or row.status != "current":
+            ws.row_checks[current] = None  # unresolvable tags are reported by the caller
+            continue
+        ws.row_stack.add(current)
+        found = _Problems()
+        try:
+            _recompute_row(ws, found, sheet_path(current[2:6]), row)
+        finally:
+            ws.row_stack.discard(current)
+        ws.row_checks[current] = sorted(found.items)[0][2] if found.items else None
+    return ws.row_checks.get(ref)
 
 
 def _recompute_row(ws: _Workspace, problems: _Problems, path: str, row: CalcRow) -> None:
@@ -1413,8 +2016,11 @@ def _check_file(ws: _Workspace, problems: _Problems, path: str) -> None:
     except RecheckError as exc:
         problems.error(path, exc)
         return
+    lines = _split_lines(text)
+    old = _old_lines(ws, path, lines)
     for value in values:
-        _check_value(ws, problems, path, value)
+        predates = 0 < value.line <= len(lines) and lines[value.line - 1] in old
+        _check_value(ws, problems, path, value, predates)
     if path.startswith("04_LONG_TERM_RECORDS/") and path.lower().endswith(".md"):
         _check_record_tables(problems, path, text)
     _check_chain(problems, path, text)
@@ -1422,6 +2028,17 @@ def _check_file(ws: _Workspace, problems: _Problems, path: str) -> None:
         _check_ledger_tags(ws, problems, path, text)
     if path.split("/")[-1] == "AMENDMENT_WINDOW.md":
         _check_deadlines(ws, problems, path, text)
+
+
+def _old_lines(ws: _Workspace, path: str, lines: List[str]) -> Set[str]:
+    """The lines of path as they were before this write: all of them for a file this write leaves alone."""
+    if path not in ws.files:
+        return set(lines)
+    try:
+        disk = ws.disk_text(path)
+    except _Unreadable:
+        return set()
+    return set(_split_lines(disk)) if disk is not None else set()
 
 
 def _basis_is_amount(path: str) -> bool:
@@ -1449,24 +2066,47 @@ def _needs_listing(ref: str) -> bool:
     return _listing_kind(ref) is not None
 
 
-def _cited_values(ws: _Workspace, paths: List[str], year: str) -> Dict[Tuple[_Key, str], Tuple[str, str, int]]:
-    """Every cited value the readiness lists must cover: (key, ref) -> (shown value, path, line).
+def _cited_values(
+    ws: _Workspace, paths: List[str], year: str, report: Optional[_Problems] = None
+) -> Dict[Tuple[_Key, str, str], Tuple[str, Optional[str], str, int]]:
+    """Every cited value the readiness lists must cover: (key, ref, field) -> (shown value, locator, path, line).
 
-    The checklist itself is skipped: its own entries are the lists."""
+    The field is the box or line the locator names, else its words, so equal values from two boxes of one
+    document need two entries. On the checklist itself only its '- ' list entries are exempt."""
     working = "03_TAX_YEARS/TY_%s/WORKING/" % year
     checklist = working + "FILING_CHECKLIST.md"
-    required: Dict[Tuple[_Key, str], Tuple[str, str, int]] = {}
+    required: Dict[Tuple[_Key, str, str], Tuple[str, Optional[str], str, int]] = {}
     for path in paths:
-        if path == checklist or not (path.startswith(working) or path.startswith("04_LONG_TERM_RECORDS/")):
+        if not (path.startswith(working) or path.startswith("04_LONG_TERM_RECORDS/")):
             continue
         try:
-            values = scan_values(ws.text(path) or "", _basis_is_amount(path))
-        except (RecheckError, _Unreadable):
-            continue  # already reported by the full recheck
+            text = ws.text(path) or ""
+            values = scan_values(text, _basis_is_amount(path))
+        except RecheckError as exc:
+            if report is not None:  # the full recheck reports it otherwise
+                report.error(path, exc)
+            continue
+        except _Unreadable as exc:
+            if report is not None:
+                report.add(path, 0, "file %s, so the READY checklist's lists cannot be checked" % exc, "ask the user")
+            continue
+        skip = _list_lines(_split_lines(text)) if path == checklist else set()
         for value in values:
-            if value.trace is not None and value.trace.kind == "source" and _needs_listing(value.trace.ref):
-                required.setdefault((_value_key(value), value.trace.ref), (value.raw, path, value.line))
-    rows, _ = ws.sheet(year)
+            if value.line in skip:
+                continue
+            trace = value.trace
+            if trace is not None and trace.kind == "source" and _needs_listing(trace.ref):
+                field = _field(trace.output)
+                required.setdefault((_value_key(value), trace.ref, field), (value.raw, trace.output, path, value.line))
+    rows, error = ws.sheet(year)
+    if error is not None and report is not None and not error.endswith("does not exist"):
+        # An existing sheet that can't be read or parsed hides calculation inputs the lists must cover.
+        report.add(
+            sheet_path(year),
+            0,
+            "%s, so the READY checklist's lists cannot be checked" % error,
+            "fix the calculation sheet, or ask the user",
+        )
     for row in rows or []:
         if row.status != "current":
             continue
@@ -1474,16 +2114,46 @@ def _cited_values(ws: _Workspace, paths: List[str], year: str) -> Dict[Tuple[_Ke
             typed = _string_key(_lookup(row.inputs, key))
             if trace.kind == "source" and typed is not None and _needs_listing(trace.ref):
                 shown = str(_lookup(row.inputs, key))
-                required.setdefault((typed, trace.ref), (shown, sheet_path(year), row.line))
+                field = _field(trace.output)
+                required.setdefault((typed, trace.ref, field), (shown, trace.output, sheet_path(year), row.line))
     return required
 
 
-def _section(lines: List[str], heading: str) -> Tuple[Optional[int], List[Tuple[int, _Key, str, str, str]]]:
-    """(heading index, [(line number, key, ref, shown, entry)] for each cited '- ' entry); (None, []) when absent."""
+def _field(loc: Optional[str]) -> str:
+    """The field a citation names: its boxes and lines ("box 1"), else its locator's words, else ""."""
+    ids, _ = _locator_ids(loc)
+    if ids:
+        return "|".join([",".join(sorted(_forms(loc or ""))), ",".join(sorted("%s %s" % field for field in ids))])
+    return " ".join((loc or "").lower().split())
+
+
+def _cite(ref: str, loc: Optional[str]) -> str:
+    shown = '"%s"' % ref if any(ch.isspace() for ch in ref) else ref
+    return shown + (" " + loc if loc else "")
+
+
+def _list_lines(lines: List[str]) -> Set[int]:
+    """Line numbers of the '- ' entries in the checklist's three list sections."""
+    inside: Set[int] = set()
+    for heading in _HEADINGS.values():
+        start = next((i for i, line in enumerate(lines) if line.strip() == heading), None)
+        if start is None:
+            continue
+        for index in range(start + 1, len(lines)):
+            if lines[index].startswith("## ") or lines[index].startswith("# "):
+                break
+            if lines[index].strip().startswith("- "):
+                inside.add(index + 1)
+    return inside
+
+
+def _section(lines: List[str], heading: str) -> Tuple[Optional[int], List[Tuple[int, _Key, str, str, str, str]]]:
+    """(heading index, [(line number, key, ref, shown, entry, field)] for each cited '- ' entry); (None, [])
+    when absent."""
     start = next((i for i, line in enumerate(lines) if line.strip() == heading), None)
     if start is None:
         return None, []
-    entries: List[Tuple[int, _Key, str, str, str]] = []
+    entries: List[Tuple[int, _Key, str, str, str, str]] = []
     for index in range(start + 1, len(lines)):
         line = lines[index]
         if line.startswith("## ") or line.startswith("# "):
@@ -1497,15 +2167,17 @@ def _section(lines: List[str], heading: str) -> Tuple[Optional[int], List[Tuple[
             continue  # already reported by the full recheck
         for value in values:
             if value.trace is not None and value.trace.kind == "source":
-                entries.append((index + 1, _value_key(value), value.trace.ref, value.raw, entry))
+                entries.append((index + 1, _value_key(value), value.trace.ref, value.raw, entry, _field(value.trace.output)))
     return start, entries
 
 
-def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, text: str) -> None:
+def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, text: str, full: bool = True) -> None:
+    """A READY checklist's lists against every cited value; full also rechecks every writable file."""
     paths = ws.all_writable(problems)
-    for other in paths:
-        problems.current = other
-        _check_file(ws, problems, other)
+    if full:
+        for other in paths:
+            problems.current = other
+            _check_file(ws, problems, other)
     problems.current = path
     lines = _split_lines(text)
     ready = next((i for i, line in enumerate(lines) if _is_ready_line(line)), 0)
@@ -1522,7 +2194,7 @@ def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, 
     sections["user"] = _section(lines, USER_HEADING)
     sections["research"] = _section(lines, RESEARCH_HEADING)
     for kind, (_, entries) in sections.items():
-        for number, _, ref, shown, entry in entries:
+        for number, _, ref, shown, entry, _ in entries:
             wanted = _listing_kind(ref)
             if wanted is not None and wanted != kind:
                 problems.add(
@@ -1538,9 +2210,10 @@ def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, 
                     "%s [S: %s] cites a file the recheck can't read, so only its existence was checked" % (shown, ref),
                     "end that line with '%s'" % EXISTENCE_ONLY_NOTE,
                 )
-    listed = {kind: {(key, ref) for _, key, ref, _, _ in entries} for kind, (_, entries) in sections.items()}
+    listed = {kind: {(key, ref, field) for _, key, ref, _, _, field in entries} for kind, (_, entries) in sections.items()}
     missing_sections: List[str] = []
-    for (key, ref), (shown, origin, line) in _cited_values(ws, paths, year).items():
+    cited = _cited_values(ws, paths, year, None if full else problems)
+    for (key, ref, field), (shown, loc, origin, line) in cited.items():
         kind = _listing_kind(ref)
         if kind is None:
             continue
@@ -1548,13 +2221,13 @@ def _check_readiness(ws: _Workspace, problems: _Problems, path: str, year: str, 
         if heading_at is None:
             if kind not in missing_sections:
                 missing_sections.append(kind)
-        elif (key, ref) not in listed[kind]:
+        elif (key, ref, field) not in listed[kind]:
             note = "" if _is_text_source(ref) else " — " + EXISTENCE_ONLY_NOTE
             problems.add(
                 path,
                 heading_at + 1,
-                "%s [S: %s] (from %s:%d) is not under %s" % (shown, ref, origin, line, _HEADINGS[kind]),
-                "add '- %s [S: %s]%s' there" % (shown, ref, note),
+                "%s [S: %s] (from %s:%d) is not under %s" % (shown, _cite(ref, loc), origin, line, _HEADINGS[kind]),
+                "add '- %s [S: %s]%s' there" % (shown, _cite(ref, loc), note),
             )
     for kind in missing_sections:
         problems.add(
@@ -1587,6 +2260,7 @@ def _check_dependents(ws: _Workspace, problems: _Problems, changed: Set[str]) ->
     }
     years = {match.group(1) for match in (_SHEET_PATH_RE.fullmatch(path) for path in changed) if match}
     if not cited and not years:
+        _check_ready_lists(ws, problems, changed)
         return
     depends: Dict[str, Set[str]] = {}
     checklists: List[Tuple[str, str, str]] = []
@@ -1600,8 +2274,8 @@ def _check_dependents(ws: _Workspace, problems: _Problems, changed: Set[str]) ->
             continue
         on: Set[str] = set()
         for match in _SOURCE_TRACE_RE.finditer(text):
-            if match.group("path") in cited:
-                on.add(match.group("path"))
+            if _trace_path(match) in cited:
+                on.add(_trace_path(match))
         for match in _TAG_YEAR_RE.finditer(text):
             if match.group(1) in years:
                 on.add(sheet_path(match.group(1)))
@@ -1640,6 +2314,67 @@ def _check_dependents(ws: _Workspace, problems: _Problems, changed: Set[str]) ->
                 "a READY filing checklist (%s) reran the full workspace check after this change, and it found the "
                 "problems listed under %s" % (", ".join(other for other, _, _ in checklists), ", ".join(ready)),
                 "fix those files too; they block this write while a checklist says READY",
+            )
+
+
+def _ready_years(changed: Set[str]) -> Optional[Set[str]]:
+    """The tax years whose READY checklist a write can make stale: the years of changed WORKING files,
+    or every year (None) when 04_LONG_TERM_RECORDS/ changed, since every checklist lists those values."""
+    years: Set[str] = set()
+    for path in changed:
+        parts = path.split("/")
+        if parts[0] == "04_LONG_TERM_RECORDS":
+            return None
+        if len(parts) >= 4 and parts[0] == "03_TAX_YEARS" and parts[2] == "WORKING" and _YEAR_DIR_RE.fullmatch(parts[1]):
+            years.add(parts[1][3:])
+    return years
+
+
+def _check_ready_lists(ws: _Workspace, problems: _Problems, changed: Set[str]) -> None:
+    """After a write to a year's WORKING/ files or to 04_LONG_TERM_RECORDS/, check that every READY checklist
+    it touches still lists every cited value. Only the lists: the written files are checked anyway."""
+    years = _ready_years(changed)
+    if years is None:
+        try:
+            names = os.listdir(str(ws.root / "03_TAX_YEARS"))
+        except (FileNotFoundError, NotADirectoryError):
+            names = []  # no tax years: no checklist on disk
+        except OSError as exc:
+            problems.add(
+                "03_TAX_YEARS",
+                0,
+                "folder cannot be read (%s), so the READY filing checklists cannot be checked" % type(exc).__name__,
+                "ask the user",
+            )
+            names = []
+        years = {name[3:] for name in names if _YEAR_DIR_RE.fullmatch(name)}
+        years |= {match.group(1) for match in (_CHECKLIST_RE.fullmatch(path) for path in ws.files) if match}
+    found: List[Tuple[str, str, str]] = []
+    for year in sorted(years):
+        path = "03_TAX_YEARS/TY_%s/WORKING/FILING_CHECKLIST.md" % year
+        if path in changed:
+            continue  # check_workspace runs its full check
+        try:
+            text = ws.text(path)
+        except _Unreadable as exc:
+            problems.add(path, 0, "filing checklist %s, so its readiness cannot be checked" % exc, "ask the user")
+            continue
+        if text is not None and any(_is_ready_line(line) for line in _split_lines(text)):
+            found.append((path, year, text))
+    before = set(problems.items)
+    for path, year, text in found:
+        problems.current = path
+        _check_readiness(ws, problems, path, year, text, full=False)
+    stale = sorted({item[0] for item in problems.items - before})
+    if stale:
+        for path in sorted(changed):
+            problems.add(
+                path,
+                0,
+                "a READY filing checklist (%s) was rechecked after this change and found the problems listed "
+                "under %s" % (", ".join(other for other, _, _ in found), ", ".join(stale)),
+                "add the missing '- <value> [S: <source>]' lines to the checklist in the same write, or set its "
+                "readiness line back to not ready",
             )
 
 

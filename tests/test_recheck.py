@@ -351,9 +351,11 @@ def test_module_is_stdlib_only():
             imported.add((node.module or "").split(".")[0])
     assert imported <= {
         "__future__",
+        "csv",
         "dataclasses",
         "datetime",
         "decimal",
+        "io",
         "json",
         "os",
         "pathlib",
@@ -410,7 +412,7 @@ LEDGER_TEXT = (
 
 BASE = {
     B_SRC: "Short-term net: (1,000)\nLong-term net: 0\nCarryover in: 0\n",
-    F1040: "Line 15 taxable income: 50,000\n",
+    F1040: "Line 15: 50,000 (taxable income)\n",
     LIMIT_SRC: "The limit is $3,000 [S: https://www.irs.gov/taxtopics/tc409].\n",
 }
 
@@ -624,7 +626,7 @@ def test_citation_pass_including_dates(tmp_path):
 def test_positive_prose_citation_to_a_loss_in_parentheses_blocks(tmp_path, shown):
     # Final review 2 B-C2 / C-I1: in prose the sign must match.
     overlay = {"00_CONTROL/NOTES.md": "Carryover 5,000 [S: %s Schedule D line 14]\n" % F1040}
-    problems = _check(tmp_path, {F1040: "Schedule D line 14 %s\n" % shown}, overlay)
+    problems = _check(tmp_path, {F1040: "## Schedule D\n\nLine 14: %s\n" % shown}, overlay)
     assert len(problems) == 1 and "5,000 not found in " + F1040 in problems[0], problems
 
 
@@ -636,7 +638,7 @@ def test_carryover_in_may_cite_a_figure_in_parentheses(tmp_path, shown):
         '{"deduction_used":"1000","worksheet_line4":"1000","st_carryover_out":"0","lt_carryover_out":"0","total_carryover_out":"0"}',
         '{"deduction_used":"3000","worksheet_line4":"3000","st_carryover_out":"0","lt_carryover_out":"3000","total_carryover_out":"3000"}',
     )
-    disk = {F1040: "Line 15 taxable income: 50,000\nSchedule D line 14 %s\n" % shown}
+    disk = {F1040: "## Form 1040\n\nLine 15: 50,000\n\n## Schedule D\n\nLine 14: %s\n" % shown}
     assert _check(tmp_path, disk, {SHEET_2024: _calc_sheet(result)}) == []
 
 
@@ -654,7 +656,7 @@ def _basis_row(kind, amount, closing):
 
 def test_basis_addition_may_not_cite_a_loss_in_parentheses(tmp_path):
     # Re-review B N-I1 probe A: a (2,000) K-1 loss entered as an addition gave 12,000 instead of 8,000.
-    disk = {K1_SRC: "Tax year ending 2024-12-31\nBox 1 ordinary business income (loss): (2,000)\n", BASIS_OPEN_SRC: "Opening basis 10,000\n"}
+    disk = {K1_SRC: "Tax year ending 2024-12-31\nBox 1: (2,000) ordinary business income (loss)\n", BASIS_OPEN_SRC: "Opening basis 10,000\n"}
     problems = _check(tmp_path, disk, {SHEET_2024: _calc_sheet(_basis_row("additions", "2000", "12000"))})
     assert len(problems) == 1 and "additions[0].amount 2000 not found in " + K1_SRC in problems[0], problems
     # A reduction may still cite the figure printed in parentheses as a positive amount.
@@ -860,7 +862,7 @@ READY_CHECKLIST = (
     "\n"
     "## Inputs to verify\n"
     "\n"
-    "- 50,000 [S: %s]\n"
+    "- 50,000 [S: %s line 15]\n"
     "- (1,000) [S: %s]\n"
     "- 0 [S: %s]\n"
     "\n"
@@ -875,7 +877,7 @@ RESEARCH_HEADING = "## Law and research figures"
 
 def test_readiness_requires_input_list(tmp_path):
     disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT}
-    missing = READY_CHECKLIST.replace("- 50,000 [S: %s]\n" % F1040, "")
+    missing = READY_CHECKLIST.replace("- 50,000 [S: %s line 15]\n" % F1040, "")
     problems = _check(tmp_path, disk, {CHECKLIST: missing})
     assert len(problems) == 1 and problems[0].startswith(CHECKLIST + ":5: ") and "50000" in problems[0]
     problems = _check(tmp_path, disk, {CHECKLIST: "Filing readiness: READY\n"})
@@ -982,11 +984,11 @@ def test_changed_paths_scope(tmp_path):
 @pytest.mark.parametrize("folder", ["03_TAX_YEARS/TY_2O24/WORKING", "03_TAX_YEARS/TY_ABCD/WORKING", "03_TAX_YEARS/TY_20245/WORKING"])
 def test_a_year_folder_that_is_not_four_digits_is_never_ignored(tmp_path, folder):
     copy = folder + "/x.md"
-    problems = _check(tmp_path, {}, {copy: "Box 1 wages 99,999\n"})
+    problems = _check(tmp_path, {}, {copy: "Box 1: 99,999 wages\n"})
     assert len(problems) == 1 and problems[0].startswith(copy + ":0: " + NOT_WRITABLE), problems
     assert "TY_<4-digit year>/WORKING/" in problems[0]
     # Writing the copy and citing it in one change cannot launder the number either.
-    cite = {copy: "Box 1 wages 99,999\n", NOTES: "Wages $99,999 [S: %s box 1]\n" % copy}
+    cite = {copy: "Box 1: 99,999 wages\n", NOTES: "Wages $99,999 [S: %s box 1]\n" % copy}
     problems = _check(tmp_path, {}, cite)
     assert any(p.startswith(copy + ":0: " + NOT_WRITABLE) for p in problems), problems
 
@@ -1727,10 +1729,12 @@ def test_self_sourced_calc_row_blocks(tmp_path):
     # Probe P6a: a row citing itself launders any number.
     overlay = {SHEET_2024: _calc_sheet(_add_row("C-2024-01", "9999", "[C-2024-01]")), WORKING_NOTES: "Carryover in $9,999 [C-2024-01]\n"}
     problems = _check(tmp_path, {}, overlay)
-    assert problems == [
+    assert problems[0] == (
         SHEET_2024 + ":5: C-2024-01 input operands[0] is tagged C-2024-01, its own row; "
         "tag a row above it in the same sheet or a row in an earlier year's sheet; every calculation must rest on cited sources"
-    ], problems
+    ), problems
+    # Second opinion item 5: the note tagging that row is blocked too, because the row does not recheck.
+    assert len(problems) == 2 and problems[1].startswith(WORKING_NOTES + ":1: $9,999 tagged C-2024-01, which does not recheck"), problems
 
 
 def test_two_row_cycle_blocks(tmp_path):
@@ -1881,7 +1885,7 @@ def test_readiness_marks_values_cited_to_files_checked_for_existence_only(tmp_pa
     disk = {SHEET_2024: _calc_sheet(_clc_row()), LEDGER: LEDGER_TEXT, WORKING_NOTES: "Wages $90,000 [S: %s box 1]\n" % pdf}
     unlisted = _check(tmp_path, disk, {CHECKLIST: READY_CHECKLIST})
     assert len(unlisted) == 1 and unlisted[0].endswith(
-        "add '- $90,000 [S: %s] — checked for existence only — verify the value yourself' there" % pdf
+        "add '- $90,000 [S: %s box 1] — checked for existence only — verify the value yourself' there" % pdf
     ), unlisted
     bare = READY_CHECKLIST.replace("- 0 [S: %s]\n" % B_SRC, "- 0 [S: %s]\n- $90,000 [S: %s box 1]\n" % (B_SRC, pdf))
     problems = _check(tmp_path, disk, {CHECKLIST: bare})

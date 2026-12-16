@@ -117,7 +117,7 @@ Before the return is considered ready, present to the user:
 - post-filing actions;
 - estimated-tax and withholding actions for the next year.
 
-Update `03_TAX_YEARS/TY_YYYY/WORKING/FILING_CHECKLIST.md`. In it, list every value cited in that year's `WORKING/` files, in `04_LONG_TERM_RECORDS/` and in the year's current calculation inputs, one `- <value> [S: <ref> …]` line each, under the heading that matches its citation (see `tax-calculations`):
+Update `03_TAX_YEARS/TY_YYYY/WORKING/FILING_CHECKLIST.md`. In it, list every value cited in that year's `WORKING/` files (the checklist's own lines outside the lists included), in `04_LONG_TERM_RECORDS/` and in the year's current calculation inputs, one `- <value> [S: <ref> …]` line each, under the heading that matches its citation (see `tax-calculations`):
 
 - `## Inputs to verify`: values cited to a source document. Ask the user to tick each line against the document.
 - `## Stated by the user (no document)`: values cited to `00_CONTROL/FACT_REGISTER.md`. Ask the user to confirm each one.
@@ -125,7 +125,7 @@ Update `03_TAX_YEARS/TY_YYYY/WORKING/FILING_CHECKLIST.md`. In it, list every val
 
 The recheck reads cited values only in text files. For a value cited to a PDF, an image or an export such as OFX or JSON, end its line with `— checked for existence only — verify the value yourself`, and ask the user to check that value with extra care.
 
-While this checklist says READY, a later change to a calculation sheet, the fact register, a research note or a cited file rechecks the whole workspace (see `tax-calculations`).
+While this checklist says READY, a later change to a calculation sheet, the fact register, a research note or a cited file rechecks the whole workspace (see `tax-calculations`), and any write to that year's `WORKING/` files or to `04_LONG_TERM_RECORDS/` rechecks the lists. When you cite a new document value then, add its line here in the same write.
 
 Have the user tick the lists, then ask them to approve proceeding with the final filing package. Silence is not approval. If no one can answer, record the request in `00_CONTROL/OPEN_QUESTIONS.md` and stop at the gate. Only after the user approves, write this line in `FILING_CHECKLIST.md`:
 

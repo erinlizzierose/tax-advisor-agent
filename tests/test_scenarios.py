@@ -732,7 +732,7 @@ def traced_carryforward_files():
         "C-2022-01",
         {"taxable_income": "161,100", "st_net_before_carryover": "0", "lt_net_before_carryover": "-12,000",
          "st_carryover_in": "0", "lt_carryover_in": "0", "limit": "3,000"},
-        f"taxable_income: [S: {F_2022} line 15]; st_net_before_carryover: [S: {B_2022} box 4]; "
+        f"taxable_income: [S: {F_2022} Form 1040 line 15]; st_net_before_carryover: [S: {B_2022} box 4]; "
         f"lt_net_before_carryover: [S: {F_2022} Schedule D line 8b]; st_carryover_in: [S: {F_2022} Schedule D line 14]; "
         f"lt_carryover_in: [S: {F_2022} Schedule D line 14]; limit: [S: {LIMIT_NOTE}]",
     )
@@ -741,7 +741,7 @@ def traced_carryforward_files():
         "C-2023-01",
         {"taxable_income": "169,300", "st_net_before_carryover": "0", "lt_net_before_carryover": "2,000",
          "st_carryover_in": "0", "lt_carryover_in": "9,000", "limit": "3,000"},
-        f"taxable_income: [S: {F_2023} line 15]; st_net_before_carryover: [S: {B_2023} box 4]; "
+        f"taxable_income: [S: {F_2023} Form 1040 line 15]; st_net_before_carryover: [S: {B_2023} box 4]; "
         f"lt_net_before_carryover: [S: {B_2023} totals]; st_carryover_in: [C-2022-01:st_carryover_out]; "
         f"lt_carryover_in: [C-2022-01:lt_carryover_out]; limit: [S: {LIMIT_NOTE}]",
     )
@@ -1029,7 +1029,7 @@ def write_clean_wrong_figure_workspace(root):
     row computed by the calculator, every amount traced, every input cited to a file that shows it."""
     files = {
         SRC_B: "Short-term net: 0\nLong-term net: 500\nCarryover in: short 0, long 2,000\n",
-        SRC_1040: "Line 15 taxable income: 50,000\n",
+        SRC_1040: "Line 15: 50,000 (taxable income)\n",
         SRC_LIMIT: "The limit is $3,000 [S: https://www.irs.gov/taxtopics/tc409].\n",
         SHEET_2025: (
             "# Calculations TY 2025\n\n| ID | Purpose | Function | Inputs | Result | Sources | Status |\n"
